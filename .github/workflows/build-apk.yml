@@ -9,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,15 +45,53 @@ jobs:
               <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
               <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>
           '''
-          s = s.replace("<application", permissions + "\\n    <application", 1)
+          s = s.replace("<application", permissions + "\n    <application", 1)
           p.write_text(s)
+          PY
+
+      - name: Get dependencies
+        working-directory: build_project
+        run: flutter pub get
+
+      - name: Fix nearby plugin Gradle
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path.home() / ".pub-cache/hosted/pub.dev/flutter_nearby_connections_plus-1.2.2/android/build.gradle"
+          s = p.read_text()
+
+          old = '''buildscript {
+              ext.kotlin_version = '1.7.10'
+              repositories {
+                  google()
+                  jcenter()
+              }
+
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:3.5.0'
+                  classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+              }
+          }
+          '''
+
+          if old not in s:
+              raise SystemExit("Could not find the old buildscript block in nearby plugin")
+
+          s = s.replace(old, "", 1)
+          s = s.replace("jcenter()", "mavenCentral()")
+
+          p.write_text(s)
+
+          if "jcenter()" in s or "com.android.tools.build:gradle:3.5.0" in s:
+              raise SystemExit("Gradle patch verification failed")
+
+          print("Nearby plugin Gradle patched successfully")
           PY
 
       - name: Build APK
         working-directory: build_project
-        run: |
-          flutter pub get
-          flutter build apk --release
+        run: flutter build apk --release
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
