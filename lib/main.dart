@@ -459,6 +459,7 @@ class _MainShellState extends State<MainShell> {
         if (type == 'edit') {
           final target = packet['id']?.toString();
           final text = packet['text']?.toString() ?? '';
+          if (target == null || target.isEmpty || text.trim().isEmpty) return;
           final updated = <String>[];
           for (final line in list.value) {
             final old = _decodeLocalMessage(line);
@@ -1305,12 +1306,19 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _sendPacket(Map<String, dynamic> packet) async {
     if (widget.currentDevice().state != SessionState.connected) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('اتصل بالجهاز أولاً حتى ترسل رسالة')),
-      );
-      return;
+      throw StateError('اتصل بالجهاز أولاً حتى ترسل رسالة');
     }
-    await widget.service?.sendMessage(widget.deviceId, jsonEncode(packet));
+    final nearby = widget.service;
+    if (nearby == null) {
+      throw StateError('خدمة الاتصال غير جاهزة، أعد البحث عن الأجهزة');
+    }
+    final result = await nearby.sendMessage(
+      widget.deviceId,
+      jsonEncode(packet),
+    );
+    if (result == false) {
+      throw StateError('لم يتمكن التطبيق من إرسال البيانات للجهاز الآخر');
+    }
   }
 
   Future<void> send() async {
@@ -1517,11 +1525,15 @@ class _ChatPageState extends State<ChatPage> {
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final message = messages[index];
-                      final reply = message.replyTo == null
-                          ? null
-                          : messages.where((m) => m.id == message.replyTo)
-                              .cast<QareebChatMessage?>()
-                              .firstWhere((m) => m != null, orElse: () => null);
+                      QareebChatMessage? reply;
+                      if (message.replyTo != null) {
+                        for (final candidate in messages) {
+                          if (candidate.id == message.replyTo) {
+                            reply = candidate;
+                            break;
+                          }
+                        }
+                      }
                       return Align(
                         alignment: message.mine
                             ? Alignment.centerLeft
@@ -1590,12 +1602,4 @@ class _ChatPageState extends State<ChatPage> {
               ),
             SafeArea(
               child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: controller,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => send(),
          
