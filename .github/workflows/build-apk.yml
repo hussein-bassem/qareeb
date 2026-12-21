@@ -41,8 +41,18 @@ jobs:
 
       - name: Repair Android SDK 35
         run: |
-          yes | sdkmanager --uninstall "platforms;android-35" || true
-          yes | sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          SDKMANAGER="$(find "${ANDROID_HOME}" -name sdkmanager -type f | head -n 1)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "SDK Manager not found"
+            exit 1
+          fi
+
+          echo "SDK Manager: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" --uninstall "platforms;android-35" || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
 
       - name: Configure Android build
         working-directory: build_project
@@ -60,16 +70,6 @@ jobs:
                   s
               )
               settings.write_text(s)
-
-          root = Path("android/build.gradle")
-          if root.exists():
-              s = root.read_text()
-              s = re.sub(
-                  r'com\.android\.tools\.build:gradle:[0-9.]+',
-                  'com.android.tools.build:gradle:8.6.1',
-                  s
-              )
-              root.write_text(s)
 
           app = Path("android/app/build.gradle")
           s = app.read_text()
@@ -94,7 +94,7 @@ jobs:
           )
           wrapper.write_text(s)
 
-          print("Android build configuration updated")
+          print("Android configuration updated")
           PY
 
       - name: Configure Android permissions
