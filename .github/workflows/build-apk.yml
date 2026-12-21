@@ -141,8 +141,10 @@ jobs:
           apply plugin: 'com.android.library'
           apply plugin: 'kotlin-android'
 
-          android {
+                    android {
+              namespace 'com.nankai.flutter_nearby_connections'
               compileSdkVersion 35
+        
 
               sourceSets {
                   main.java.srcDirs += 'src/main/kotlin'
