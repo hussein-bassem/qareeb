@@ -5,19 +5,43 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_nearby_connections_plus/flutter_nearby_connections_plus.dart';
 
-const Color purple = Color(0xFF7652C8);
-const Color palePurple = Color(0xFFE9DFFF);
+const Color purple = Color(0xFF9B78F2);
+const Color palePurple = Color(0xFF342653);
+const Color darkBackground = Color(0xFF100C18);
+const Color darkSurface = Color(0xFF1D1728);
+const Color darkSurface2 = Color(0xFF292039);
+const Color mainText = Color(0xFFF4EFFB);
+const Color mutedText = Color(0xFFB9ADC9);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
-  runApp(QareebApp(prefs: prefs));
+  final savedName = prefs.getString('qareeb_name')?.trim() ?? '';
+  final savedUser = prefs.getString('qareeb_user')?.trim() ?? '';
+  final hasSavedLogin = savedName.isNotEmpty &&
+      savedUser.length == 4 &&
+      !savedUser.startsWith('.') &&
+      !savedUser.endsWith('.') &&
+      RegExp(r'^[A-Za-z0-9._،]+$').hasMatch(savedUser);
+
+  runApp(QareebApp(
+    prefs: prefs,
+    savedName: hasSavedLogin ? savedName : null,
+    savedUser: hasSavedLogin ? savedUser : null,
+  ));
 }
 
 class QareebApp extends StatelessWidget {
   final SharedPreferences prefs;
+  final String? savedName;
+  final String? savedUser;
 
-  const QareebApp({super.key, required this.prefs});
+  const QareebApp({
+    super.key,
+    required this.prefs,
+    this.savedName,
+    this.savedUser,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -26,18 +50,72 @@ class QareebApp extends StatelessWidget {
       title: 'QAREEB',
       theme: ThemeData(
         useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: purple),
-        scaffoldBackgroundColor: const Color(0xFFF8F6FC),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: purple,
-          foregroundColor: Colors.white,
-          centerTitle: true,
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: purple,
+          brightness: Brightness.dark,
+          surface: darkSurface,
         ),
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
+        scaffoldBackgroundColor: darkBackground,
+        cardColor: darkSurface,
+        dividerColor: Colors.white12,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: darkSurface,
+          foregroundColor: mainText,
+          centerTitle: true,
+          elevation: 0,
+        ),
+        cardTheme: CardThemeData(
+          color: darkSurface,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: const BorderSide(color: Colors.white10),
+          ),
+        ),
+        textTheme: ThemeData.dark().textTheme.apply(
+          bodyColor: mainText,
+          displayColor: mainText,
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: darkSurface2,
+          hintStyle: const TextStyle(color: mutedText),
+          labelStyle: const TextStyle(color: mutedText),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Colors.white12),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Colors.white12),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: purple, width: 1.5),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: purple,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+        ),
+        snackBarTheme: const SnackBarThemeData(
+          backgroundColor: darkSurface2,
+          contentTextStyle: TextStyle(color: mainText),
         ),
       ),
-      home: LoginPage(prefs: prefs),
+      home: savedName != null && savedUser != null
+          ? NearbyHomePage(
+              name: savedName!,
+              user: savedUser!,
+              prefs: prefs,
+            )
+          : LoginPage(prefs: prefs),
     );
   }
 }
@@ -158,7 +236,7 @@ class _LoginPageState extends State<LoginPage> {
                 const Text(
                   'هذا تسجيل محلي للاختبار فقط. حجز اليوزر عالمياً ومنع تكراره يحتاج خادماً واتصال إنترنت.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                  style: TextStyle(fontSize: 12, color: mutedText),
                 ),
               ],
             ),
@@ -345,22 +423,40 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
 
   Future<void> connect(Device device) async {
     final service = nearby;
-    if (service == null) return;
+    if (service == null) {
+      if (mounted) {
+        setState(() => status = 'ابدأ البحث عن القريبين أولاً');
+      }
+      return;
+    }
+
+    // لا تفصل الاتصال إذا كان الشخص متصلاً، ولا تكرر الدعوة أثناء الاتصال.
+    if (device.state == SessionState.connected ||
+        device.state == SessionState.connecting) {
+      return;
+    }
 
     try {
-      if (device.state == SessionState.notConnected) {
-        await service.invitePeer(
-          deviceID: device.deviceId,
-          deviceName: device.deviceName,
-        );
-        if (mounted) {
-          setState(() => status = 'أرسلنا طلب اتصال إلى ${displayName(device.deviceName)}');
-        }
-      } else if (device.state == SessionState.connected) {
-        await service.disconnectPeer(deviceID: device.deviceId);
+      await service.invitePeer(
+        deviceID: device.deviceId,
+        deviceName: device.deviceName,
+      );
+      if (mounted) {
+        setState(() => status =
+            'أرسلنا طلب اتصال إلى ${displayName(device.deviceName)}');
       }
     } catch (e) {
       if (mounted) setState(() => status = 'تعذر تنفيذ الاتصال: $e');
+    }
+  }
+
+  Future<void> disconnect(Device device) async {
+    final service = nearby;
+    if (service == null || device.state != SessionState.connected) return;
+    try {
+      await service.disconnectPeer(deviceID: device.deviceId);
+    } catch (e) {
+      if (mounted) setState(() => status = 'تعذر قطع الاتصال: $e');
     }
   }
 
@@ -388,6 +484,10 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
   }
 
   void openProfile(Device device) {
+    // أرسل طلب الاتصال تلقائياً بمجرد فتح الملف الشخصي.
+    // إذا كان الجهاز متصلاً أو الاتصال جارياً، connect لن يرسل طلباً مكرراً.
+    unawaited(connect(device));
+
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -402,6 +502,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
             );
           },
           onConnect: () => connect(device),
+          onDisconnect: () => disconnect(device),
           onMessage: () => openChat(device),
         ),
       ),
@@ -563,7 +664,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
               child: Text(
                 'البحث يعرض الأجهزة القريبة المكتشفة فقط. اليوزر في هذه النسخة محفوظ محلياً.',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: Colors.black54),
+                style: TextStyle(fontSize: 11, color: mutedText),
               ),
             ),
           ],
@@ -579,6 +680,7 @@ class ProfilePage extends StatelessWidget {
   final String username;
   final Device Function() currentDevice;
   final Future<void> Function() onConnect;
+  final Future<void> Function() onDisconnect;
   final VoidCallback onMessage;
 
   const ProfilePage({
@@ -588,6 +690,7 @@ class ProfilePage extends StatelessWidget {
     required this.username,
     required this.currentDevice,
     required this.onConnect,
+    required this.onDisconnect,
     required this.onMessage,
   });
 
@@ -620,7 +723,7 @@ class ProfilePage extends StatelessWidget {
                 Text(
                   '@$username',
                   textDirection: TextDirection.ltr,
-                  style: const TextStyle(color: Colors.black54, fontSize: 16),
+                  style: const TextStyle(color: mutedText, fontSize: 16),
                 ),
                 const SizedBox(height: 12),
                 ValueListenableBuilder<List<Device>>(
@@ -648,7 +751,7 @@ class ProfilePage extends StatelessWidget {
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   onPressed: currentDevice().state == SessionState.connected
-                      ? () => onConnect()
+                      ? () => onDisconnect()
                       : null,
                   icon: const Icon(Icons.link),
                   label: const Text('قطع الاتصال'),
@@ -657,7 +760,7 @@ class ProfilePage extends StatelessWidget {
                 const Text(
                   'لا يمكن إرسال الرسائل قبل اكتمال الاتصال بين الهاتفين.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                  style: TextStyle(fontSize: 12, color: mutedText),
                 ),
               ],
             ),
@@ -770,16 +873,9 @@ class _ChatPageState extends State<ChatPage> {
                             ? 'متصل بالقرب منك'
                             : state == SessionState.connecting
                                 ? 'جاري الاتصال...'
-                                : 'غير متصل - اتصل حتى تراسل',
+                                : 'غير متصل - افتح الملف الشخصي لإرسال طلب الاتصال تلقائياً',
                         style: const TextStyle(color: purple),
                       ),
-                      if (!connected) ...[
-                        const SizedBox(width: 8),
-                        TextButton(
-                          onPressed: widget.onConnect,
-                          child: const Text('اتصال'),
-                        ),
-                      ],
                     ],
                   ),
                 );
@@ -812,7 +908,7 @@ class _ChatPageState extends State<ChatPage> {
                             vertical: 10,
                           ),
                           decoration: BoxDecoration(
-                            color: mine ? palePurple : Colors.white,
+                            color: mine ? const Color(0xFF49356F) : darkSurface2,
                             borderRadius: BorderRadius.circular(16),
                           ),
                           child: Text(
