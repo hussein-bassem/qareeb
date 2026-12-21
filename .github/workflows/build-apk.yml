@@ -106,13 +106,14 @@ jobs:
 
           if re.search(r'compileOptions\s*\{', s):
               s = re.sub(
-                  r'(sourceCompatibility\s+)[^\n]+',
+                  r'(sourceCompatibility\s*=?\s*)[^\n]+',
                   r'\1JavaVersion.VERSION_17',
                   s,
                   count=1
               )
+
               s = re.sub(
-                  r'(targetCompatibility\s+)[^\n]+',
+                  r'(targetCompatibility\s*=?\s*)[^\n]+',
                   r'\1JavaVersion.VERSION_17',
                   s,
                   count=1
@@ -137,7 +138,7 @@ jobs:
 
           if dependency not in s:
               s += """
-          
+
           dependencies {
               coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
           }
@@ -214,7 +215,7 @@ jobs:
           print("Gradle versions configured")
           PY
 
-      - name: Fix nearby plugin Java and Kotlin compatibility
+      - name: Fix nearby plugin Java compatibility
         working-directory: build_project
         run: |
           python3 - <<'PY'
@@ -288,17 +289,24 @@ jobs:
                   )
 
           gradle.write_text(s)
-
           print("Nearby plugin Java compatibility set to 17")
           print("Plugin file:", gradle)
           PY
 
-      - name: Configure Kotlin tasks
+      - name: Configure all Android JVM targets
         working-directory: build_project
         run: |
           cat >> android/build.gradle <<'EOF'
 
           subprojects { project ->
+
+              project.tasks.withType(
+                  org.gradle.api.tasks.compile.JavaCompile
+              ).configureEach {
+                  sourceCompatibility = JavaVersion.VERSION_17.toString()
+                  targetCompatibility = JavaVersion.VERSION_17.toString()
+              }
+
               project.plugins.withId("org.jetbrains.kotlin.android") {
                   project.tasks.withType(
                       org.jetbrains.kotlin.gradle.tasks.KotlinCompile
