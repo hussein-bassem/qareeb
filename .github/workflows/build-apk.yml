@@ -24,20 +24,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;26.1.10909125
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.22.0'
           channel: stable
           cache: true
-
-      - name: Install Android SDK 35
-        shell: bash
-        run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager --install "platforms;android-35"
-          sdkmanager --install "build-tools;35.0.0"
-          sdkmanager --install "ndk;26.1.10909125"
 
       - name: Generate Android project
         run: |
@@ -50,11 +50,7 @@ jobs:
             cp pubspec.lock build_project/pubspec.lock
           fi
 
-      - name: Get dependencies
-        working-directory: build_project
-        run: flutter pub get
-
-      - name: Configure Android build
+      - name: Configure Android Gradle
         working-directory: build_project
         shell: bash
         run: |
@@ -62,16 +58,45 @@ jobs:
           from pathlib import Path
           import re
 
+          # Update Android Gradle Plugin and Kotlin versions
+          settings = Path("android/settings.gradle")
+          s = settings.read_text()
+
+          s = re.sub(
+              r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+',
+              r'\g<1>8.6.1',
+              s
+          )
+
+          s = re.sub(
+              r'(id\s+["\']org\.jetbrains\.kotlin\.android["\']\s+version\s+["\'])[^"\']+',
+              r'\g<1>1.9.24',
+              s
+          )
+
+          settings.write_text(s)
+
+          # Gradle wrapper
+          wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
+          s = wrapper.read_text()
+          s = re.sub(
+              r'distributionUrl=.*',
+              'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip',
+              s
+          )
+          wrapper.write_text(s)
+
+          # App Gradle configuration
           app = Path("android/app/build.gradle")
           s = app.read_text()
 
-          # Android SDK 35
           s = re.sub(
               r'(?m)^\s*compileSdkVersion\s+.*$',
               '    compileSdkVersion 35',
               s,
               count=1
           )
+
           s = re.sub(
               r'(?m)^\s*compileSdk\s+.*$',
               '    compileSdk 35',
@@ -79,22 +104,27 @@ jobs:
               count=1
           )
 
-          # Android NDK
-          if re.search(r'(?m)^\s*ndkVersion\s+', s):
-              s = re.sub(
-                  r'(?m)^\s*ndkVersion\s+.*$',
-                  '    ndkVersion "26.1.10909125"',
-                  s,
-                  count=1
-              )
-          else:
+          s = re.sub(
+              r'(?m)^\s*ndkVersion\s+.*$',
+              '    ndkVersion "26.1.10909125"',
+              s,
+              count=1
+          )
+
+          if not re.search(r'(?m)^\s*ndkVersion\s+', s):
               s = s.replace(
                   'android {',
                   'android {\n    ndkVersion "26.1.10909125"',
                   1
               )
 
-          # Enable desugaring
+          if 'compileOptions {' not in s:
+              s = s.replace(
+                  'android {',
+                  'android {\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_1_8\n        targetCompatibility JavaVersion.VERSION_1_8\n    }',
+                  1
+              )
+
           if 'coreLibraryDesugaringEnabled' not in s:
               s = s.replace(
                   'compileOptions {',
@@ -102,56 +132,58 @@ jobs:
                   1
               )
 
-          if 'coreLibraryDesugaringEnabled' not in s:
-              raise Exception("Could not enable core library desugaring")
+          s = re.sub(
+              r'jvmTarget\s*=\s*["\'][^"\']+["\']',
+              'jvmTarget = "1.8"',
+              s
+          )
 
-          # Add desugaring dependency
+          dependency = 'coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"'
+
           if 'desugar_jdk_libs' not in s:
               match = re.search(r'(?m)^dependencies\s*\{', s)
-              if not match:
-                  raise Exception("Dependencies block not found")
 
-              pos = match.end()
-              s = (
-                  s[:pos]
-                  + '\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"'
-                  + s[pos:]
-              )
+              if not match:
+                  raise Exception("App dependencies block not found")
+
+              start = match.end()
+              depth = 1
+              i = start
+
+              while i < len(s) and depth:
+                  if s[i] == '{':
+                      depth += 1
+                  elif s[i] == '}':
+                      depth -= 1
+                  i += 1
+
+              if depth:
+                  raise Exception("Invalid dependencies block")
+
+              s = s[:i-1] + '\n    ' + dependency + '\n' + s[i-1:]
 
           app.write_text(s)
 
-          # Use newer AAPT2 for Android SDK 35
-          gradle_props = Path("android/gradle.properties")
-          props = gradle_props.read_text() if gradle_props.exists() else ""
-
-          aapt_line = "android.aapt2Version=8.6.1-11315950"
-
-          props = re.sub(
-              r'(?m)^android\.aapt2Version=.*\n?',
-              '',
-              props
-          )
-          gradle_props.write_text(props.rstrip() + "\n" + aapt_line + "\n")
-
-          # Add missing namespaces to Android library plugins
+          # Plugin namespaces and Kotlin JVM target
           root = Path("android/build.gradle")
-          root_text = root.read_text()
+          s = root.read_text()
 
-          root_text += '''
+          s += '''
 
           subprojects { project ->
               project.plugins.withId("com.android.library") {
                   def androidExt = project.extensions.findByName("android")
-                  def names = [
+
+                  def pluginNamespaces = [
                       "flutter_local_notifications": "com.dexterous.flutterlocalnotifications",
                       "flutter_nearby_connections_plus": "com.nankai.flutter_nearby_connections",
                       "shared_preferences_android": "io.flutter.plugins.sharedpreferences"
                   ]
 
                   if (androidExt != null &&
-                      (androidExt.namespace == null || androidExt.namespace.trim().isEmpty()) &&
-                      names.containsKey(project.name)) {
-                      androidExt.namespace = names[project.name]
+                      pluginNamespaces.containsKey(project.name) &&
+                      (androidExt.namespace == null || androidExt.namespace.trim().isEmpty())) {
+                      androidExt.namespace = pluginNamespaces[project.name]
                   }
               }
 
@@ -173,10 +205,14 @@ jobs:
           }
           '''
 
-          root.write_text(root_text)
+          root.write_text(s)
 
-          print("Android SDK, AAPT2 and desugaring configured.")
+          print("QAREEB Android Gradle configuration completed.")
           PY
+
+      - name: Get dependencies
+        working-directory: build_project
+        run: flutter pub get
 
       - name: Build release APK
         working-directory: build_project
