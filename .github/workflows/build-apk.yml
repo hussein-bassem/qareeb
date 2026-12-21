@@ -31,7 +31,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Verify preinstalled Android SDK
+      - name: Verify Android SDK
         shell: bash
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -42,12 +42,11 @@ jobs:
 
           test -d "$ANDROID_HOME/platforms/android-35" || {
             echo "Android SDK platform 35 is missing."
-            ls -la "$ANDROID_HOME/platforms" || true
             exit 1
           }
 
           test -d "$ANDROID_HOME/ndk" || {
-            echo "No NDK directory found."
+            echo "NDK directory is missing."
             exit 1
           }
 
@@ -55,20 +54,24 @@ jobs:
             -mindepth 1 -maxdepth 1 -type d \
             -printf '%f\n' | sort -V | tail -n 1)
 
-          if [ -z "$NDK_VERSION" ]; then
-            echo "No installed NDK version found."
+          test -n "$NDK_VERSION" || {
+            echo "No NDK version found."
             exit 1
-          fi
+          }
 
           echo "QAREEB_NDK_VERSION=$NDK_VERSION" >> "$GITHUB_ENV"
-          echo "Using NDK: $NDK_VERSION"
 
       - name: Generate Android project
         shell: bash
         run: |
+          test -f google-services.json || {
+            echo "google-services.json is missing from repository root."
+            exit 1
+          }
+
           flutter create --platforms=android \
-            --org com.qareeb.app \
-            --project-name qareeb \
+            --org com.qareeb \
+            --project-name app \
             build_project
 
           cp pubspec.yaml build_project/pubspec.yaml
@@ -76,6 +79,9 @@ jobs:
           rm -rf build_project/lib
           mkdir -p build_project/lib
           cp -r lib/. build_project/lib/
+
+          cp google-services.json \
+            build_project/android/app/google-services.json
 
           if [ -f pubspec.lock ]; then
             cp pubspec.lock build_project/pubspec.lock
@@ -105,6 +111,13 @@ jobs:
               s
           )
 
+          if 'com.google.gms.google-services' not in s:
+              s = s.replace(
+                  'plugins {',
+                  'plugins {\n    id "com.google.gms.google-services" version "4.4.2" apply false',
+                  1
+              )
+
           settings.write_text(s)
 
           wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
@@ -118,6 +131,13 @@ jobs:
 
           app = Path("android/app/build.gradle")
           s = app.read_text()
+
+          if 'com.google.gms.google-services' not in s:
+              s = s.replace(
+                  'plugins {',
+                  'plugins {\n    id "com.google.gms.google-services"',
+                  1
+              )
 
           s = re.sub(
               r'(?m)^\s*compileSdkVersion\s+.*$',
@@ -133,11 +153,9 @@ jobs:
               count=1
           )
 
-          ndk = os.environ["QAREEB_NDK_VERSION"]
-
           s = re.sub(
               r'(?m)^\s*ndkVersion\s+.*$',
-              f'    ndkVersion "{ndk}"',
+              f'    ndkVersion "{os.environ["QAREEB_NDK_VERSION"]}"',
               s,
               count=1
           )
@@ -145,9 +163,30 @@ jobs:
           if not re.search(r'(?m)^\s*ndkVersion\s+', s):
               s = s.replace(
                   'android {',
-                  f'android {{\n    ndkVersion "{ndk}"',
+                  f'android {{\n    ndkVersion "{os.environ["QAREEB_NDK_VERSION"]}"',
                   1
               )
+
+          s = re.sub(
+              r'(?m)^\s*namespace\s+.*$',
+              '    namespace "com.qareeb.app"',
+              s,
+              count=1
+          )
+
+          if not re.search(r'(?m)^\s*namespace\s+', s):
+              s = s.replace(
+                  'android {',
+                  'android {\n    namespace "com.qareeb.app"',
+                  1
+              )
+
+          s = re.sub(
+              r'(?m)^\s*applicationId\s+.*$',
+              '        applicationId "com.qareeb.app"',
+              s,
+              count=1
+          )
 
           if 'compileOptions {' not in s:
               s = s.replace(
@@ -236,7 +275,7 @@ jobs:
           '''
 
           root.write_text(s)
-          print("QAREEB Gradle configuration completed.")
+          print("QAREEB Firebase and Gradle configuration completed.")
           PY
 
       - name: Get dependencies
