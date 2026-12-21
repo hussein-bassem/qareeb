@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_nearby_connections_plus/flutter_nearby_connections_plus.dart';
 
+import 'notification_service.dart';
+
 const Color purple = Color(0xFF9B78F2);
 const Color palePurple = Color(0xFF342653);
 const Color darkBackground = Color(0xFF100C18);
@@ -16,6 +18,8 @@ const Color mutedText = Color(0xFFB9ADC9);
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
+  await QareebNotifications.initialize(prefs);
+
   final savedName = prefs.getString('qareeb_name')?.trim() ?? '';
   final savedUser = prefs.getString('qareeb_user')?.trim() ?? '';
   final hasSavedLogin = savedName.isNotEmpty &&
@@ -74,9 +78,9 @@ class QareebApp extends StatelessWidget {
           ),
         ),
         textTheme: ThemeData.dark().textTheme.apply(
-          bodyColor: mainText,
-          displayColor: mainText,
-        ),
+              bodyColor: mainText,
+              displayColor: mainText,
+            ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
           fillColor: darkSurface2,
@@ -122,7 +126,6 @@ class QareebApp extends StatelessWidget {
 
 class LoginPage extends StatefulWidget {
   final SharedPreferences prefs;
-
   const LoginPage({super.key, required this.prefs});
 
   @override
@@ -287,7 +290,6 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
         .toList();
 
     if (query.isEmpty) return others;
-
     return others.where((device) {
       return device.deviceName.toLowerCase().contains(query);
     }).toList();
@@ -341,8 +343,24 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
       stateSubscription = service.stateChangedSubscription(
         callback: (List<Device> list) {
           if (!mounted) return;
+
+          final oldIds =
+              devicesNotifier.value.map((d) => d.deviceId).toSet();
+          final newlyFound =
+              list.where((d) => !oldIds.contains(d.deviceId)).toList();
+
           devicesNotifier.value = List<Device>.from(list);
           _deviceListNotifierFallback.value = List<Device>.from(list);
+
+          for (final device in newlyFound) {
+            if (device.deviceName == myDeviceName) continue;
+            unawaited(
+              QareebNotifications.showNearby(
+                displayName(device.deviceName),
+              ),
+            );
+          }
+
           setState(() {
             status = list.isEmpty
                 ? 'يبحث عن أجهزة قريبة...'
@@ -354,7 +372,6 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
       dataSubscription = service.dataReceivedSubscription(
         callback: (dynamic data) {
           if (!mounted) return;
-
           final items = data is List ? data : [data];
 
           for (final item in items) {
@@ -368,6 +385,21 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
                 ...notifier.value,
                 'الطرف الآخر: ${decoded.message}',
               ];
+
+              String senderName = 'شخص قريب';
+              for (final device in devicesNotifier.value) {
+                if (device.deviceId == decoded.deviceId) {
+                  senderName = displayName(device.deviceName);
+                  break;
+                }
+              }
+
+              unawaited(
+                QareebNotifications.showMessage(
+                  senderName: senderName,
+                  message: decoded.message.toString(),
+                ),
+              );
             } catch (_) {
               // تجاهل البيانات غير المطابقة لصيغة الرسائل النصية.
             }
@@ -382,7 +414,6 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
         callback: (isRunning) async {
           if (!isRunning) return;
 
-          // الإعلان والبحث يعملان على الهاتفين حتى يكتشف كل واحد الآخر.
           await service.stopAdvertisingPeer();
           await service.stopBrowsingForPeers();
           await Future.delayed(const Duration(milliseconds: 300));
@@ -424,13 +455,10 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
   Future<void> connect(Device device) async {
     final service = nearby;
     if (service == null) {
-      if (mounted) {
-        setState(() => status = 'ابدأ البحث عن القريبين أولاً');
-      }
+      if (mounted) setState(() => status = 'ابدأ البحث عن القريبين أولاً');
       return;
     }
 
-    // لا تفصل الاتصال إذا كان الشخص متصلاً، ولا تكرر الدعوة أثناء الاتصال.
     if (device.state == SessionState.connected ||
         device.state == SessionState.connecting) {
       return;
@@ -484,10 +512,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
   }
 
   void openProfile(Device device) {
-    // أرسل طلب الاتصال تلقائياً بمجرد فتح الملف الشخصي.
-    // إذا كان الجهاز متصلاً أو الاتصال جارياً، connect لن يرسل طلباً مكرراً.
     unawaited(connect(device));
-
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -501,7 +526,6 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
               orElse: () => device,
             );
           },
-          onConnect: () => connect(device),
           onDisconnect: () => disconnect(device),
           onMessage: () => openChat(device),
         ),
@@ -539,6 +563,22 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
         appBar: AppBar(
           title: const Text('QAREEB'),
           actions: [
+            IconButton(
+              tooltip: 'الإشعارات',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        NotificationSettingsPage(prefs: widget.prefs),
+                  ),
+                );
+              },
+              icon: const Icon(
+                Icons.notifications_active_outlined,
+                color: purple,
+              ),
+            ),
             IconButton(
               tooltip: 'تسجيل الخروج',
               onPressed: logout,
@@ -610,7 +650,6 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
                 valueListenable: devicesNotifier,
                 builder: (context, _, __) {
                   final visible = filteredDevices;
-
                   if (visible.isEmpty) {
                     return const Center(
                       child: Padding(
@@ -641,7 +680,8 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
                           ),
                           title: Text(displayName(device.deviceName)),
                           subtitle: Text(
-                            '@${displayUser(device.deviceName)}  •  ${stateLabel(device.state)}',
+                            '@${displayUser(device.deviceName)}  •  '
+                            '${stateLabel(device.state)}',
                           ),
                           trailing: IconButton(
                             tooltip: 'فتح الملف الشخصي',
@@ -679,7 +719,6 @@ class ProfilePage extends StatelessWidget {
   final String displayName;
   final String username;
   final Device Function() currentDevice;
-  final Future<void> Function() onConnect;
   final Future<void> Function() onDisconnect;
   final VoidCallback onMessage;
 
@@ -689,7 +728,6 @@ class ProfilePage extends StatelessWidget {
     required this.displayName,
     required this.username,
     required this.currentDevice,
-    required this.onConnect,
     required this.onDisconnect,
     required this.onMessage,
   });
@@ -742,7 +780,6 @@ class ProfilePage extends StatelessWidget {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    // افتح المحادثة دائماً؛ إذا لم يكن متصلاً سيظهر زر اتصال داخلها.
                     onPressed: onMessage,
                     icon: const Icon(Icons.chat_bubble_outline),
                     label: const Text('مراسلة'),
@@ -771,7 +808,6 @@ class ProfilePage extends StatelessWidget {
   }
 }
 
-// Not used for data; keeps the profile page independent of the home widget.
 final ValueNotifier<List<Device>> _deviceListNotifierFallback =
     ValueNotifier<List<Device>>([]);
 
@@ -814,7 +850,14 @@ class _ChatPageState extends State<ChatPage> {
     if (text.isEmpty || sending) return;
 
     final device = widget.currentDevice();
-    if (device.state != SessionState.connected) return;
+    if (device.state != SessionState.connected) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('اتصل بالجهاز أولاً حتى ترسل رسالة')),
+        );
+      }
+      return;
+    }
 
     setState(() => sending = true);
     try {
@@ -868,14 +911,21 @@ class _ChatPageState extends State<ChatPage> {
                         color: purple,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        connected
-                            ? 'متصل بالقرب منك'
-                            : state == SessionState.connecting
-                                ? 'جاري الاتصال...'
-                                : 'غير متصل - افتح الملف الشخصي لإرسال طلب الاتصال تلقائياً',
-                        style: const TextStyle(color: purple),
+                      Flexible(
+                        child: Text(
+                          connected
+                              ? 'متصل بالقرب منك'
+                              : state == SessionState.connecting
+                                  ? 'جاري الاتصال...'
+                                  : 'غير متصل - اتصل بالجهاز لإرسال الرسائل',
+                          style: const TextStyle(color: purple),
+                        ),
                       ),
+                      if (!connected && state != SessionState.connecting)
+                        TextButton(
+                          onPressed: widget.onConnect,
+                          child: const Text('اتصال'),
+                        ),
                     ],
                   ),
                 );
@@ -897,9 +947,8 @@ class _ChatPageState extends State<ChatPage> {
                       final line = messages[index];
                       final mine = line.startsWith('أنت:');
                       return Align(
-                        alignment: mine
-                            ? Alignment.centerLeft
-                            : Alignment.centerRight,
+                        alignment:
+                            mine ? Alignment.centerLeft : Alignment.centerRight,
                         child: Container(
                           constraints: const BoxConstraints(maxWidth: 290),
                           margin: const EdgeInsets.symmetric(vertical: 5),
@@ -908,14 +957,15 @@ class _ChatPageState extends State<ChatPage> {
                             vertical: 10,
                           ),
                           decoration: BoxDecoration(
-                            color: mine ? const Color(0xFF49356F) : darkSurface2,
+                            color: mine
+                                ? const Color(0xFF49356F)
+                                : darkSurface2,
                             borderRadius: BorderRadius.circular(16),
                           ),
                           child: Text(
-                            line.replaceFirst('أنت: ', '').replaceFirst(
-                                  'الطرف الآخر: ',
-                                  '',
-                                ),
+                            line
+                                .replaceFirst('أنت: ', '')
+                                .replaceFirst('الطرف الآخر: ', ''),
                           ),
                         ),
                       );
