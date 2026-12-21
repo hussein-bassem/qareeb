@@ -1,9 +1,15 @@
+
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_nearby_connections_plus/flutter_nearby_connections_plus.dart';
+
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'notification_service.dart';
 
@@ -15,18 +21,31 @@ const Color darkSurface2 = Color(0xFF292039);
 const Color mainText = Color(0xFFF4EFFB);
 const Color mutedText = Color(0xFFB9ADC9);
 
+final ValueNotifier<List<Device>> _deviceListNotifierFallback =
+    ValueNotifier<List<Device>>([]);
+
+class UsernameTakenException implements Exception {}
+
+bool validUsername(String value) {
+  return value.length >= 4 &&
+      RegExp(r'^[A-Za-z0-9](?:[A-Za-z0-9._]*[A-Za-z0-9])$')
+          .hasMatch(value);
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  await Firebase.initializeApp();
+
   final prefs = await SharedPreferences.getInstance();
   await QareebNotifications.initialize(prefs);
 
   final savedName = prefs.getString('qareeb_name')?.trim() ?? '';
   final savedUser = prefs.getString('qareeb_user')?.trim() ?? '';
+
   final hasSavedLogin = savedName.isNotEmpty &&
-      savedUser.length == 4 &&
-      !savedUser.startsWith('.') &&
-      !savedUser.endsWith('.') &&
-      RegExp(r'^[A-Za-z0-9._،]+$').hasMatch(savedUser);
+      validUsername(savedUser) &&
+      FirebaseAuth.instance.currentUser != null;
 
   runApp(QareebApp(
     prefs: prefs,
@@ -124,8 +143,10 @@ class QareebApp extends StatelessWidget {
   }
 }
 
+// تسجيل الدخول وحجز اليوزر
 class LoginPage extends StatefulWidget {
   final SharedPreferences prefs;
+
   const LoginPage({super.key, required this.prefs});
 
   @override
@@ -135,40 +156,116 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   final nameController = TextEditingController();
   final userController = TextEditingController();
-  String error = '';
 
-  bool validUser(String value) {
-    return value.length == 4 &&
-        !value.startsWith('.') &&
-        !value.endsWith('.') &&
-        RegExp(r'^[A-Za-z0-9._،]+$').hasMatch(value);
-  }
+  String error = '';
+  bool isLoading = false;
 
   Future<void> login() async {
     final name = nameController.text.trim();
     final user = userController.text.trim();
+    final normalizedUser = user.toLowerCase();
 
-    if (name.isEmpty || !validUser(user)) {
+    if (name.isEmpty || !validUsername(user)) {
       setState(() {
-        error = 'اكتب الاسم ويوزر من 4 رموز. النقطة لا تكون بالبداية أو النهاية.';
+        error =
+            'اكتب الاسم ويوزر من 4 رموز على الأقل. المسموح حروف إنجليزية وأرقام ونقطة وشرطة سفلية، ولا تبدأ أو تنتهي برمز.';
       });
       return;
     }
 
-    await widget.prefs.setString('qareeb_name', name);
-    await widget.prefs.setString('qareeb_user', user);
+    setState(() {
+      isLoading = true;
+      error = '';
+    });
 
-    if (!mounted) return;
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => NearbyHomePage(
-          name: name,
-          user: user,
-          prefs: widget.prefs,
+    try {
+      // إنشاء هوية Firebase مجهولة إذا لم تكن موجودة
+      User? currentUser = FirebaseAuth.instance.currentUser;
+
+      if (currentUser == null) {
+        final credential =
+            await FirebaseAuth.instance.signInAnonymously();
+        currentUser = credential.user;
+      }
+
+      if (currentUser == null) {
+        throw Exception('تعذر إنشاء هوية الحساب');
+      }
+
+      final uid = currentUser.uid;
+
+      // حجز اليوزر بصورة ذرّية لمنع التكرار
+      final usernameRef = FirebaseFirestore.instance
+          .collection('usernames')
+          .doc(normalizedUser);
+
+      await FirebaseFirestore.instance.runTransaction((transaction) async {
+        final snapshot = await transaction.get(usernameRef);
+
+        if (snapshot.exists) {
+          final existingUid = snapshot.data()?['uid'];
+
+          if (existingUid != uid) {
+            throw UsernameTakenException();
+          }
+
+          // هذا اليوزر محجوز مسبقاً لنفس الحساب
+          return;
+        }
+
+        transaction.set(usernameRef, {
+          'uid': uid,
+          'username': normalizedUser,
+          'displayName': name,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      });
+
+      await widget.prefs.setString('qareeb_name', name);
+      await widget.prefs.setString('qareeb_user', user);
+
+      if (!mounted) return;
+
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => NearbyHomePage(
+            name: name,
+            user: user,
+            prefs: widget.prefs,
+          ),
         ),
-      ),
-    );
+      );
+    } on UsernameTakenException {
+      if (mounted) {
+        setState(() {
+          error = 'هذا اليوزر محجوز لشخص آخر. جرّب يوزراً مختلفاً.';
+        });
+      }
+    } on FirebaseException catch (e) {
+      if (mounted) {
+        setState(() {
+          if (e.code == 'permission-denied') {
+            error = 'تعذر الحجز بسبب صلاحيات قاعدة البيانات. تأكد من Rules.';
+          } else if (e.code == 'network-request-failed' ||
+              e.code == 'unavailable') {
+            error = 'تأكد من اتصال الإنترنت وحاول مرة ثانية.';
+          } else {
+            error = 'تعذر التسجيل: ${e.message ?? e.code}';
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          error = 'حدث خطأ أثناء التسجيل. حاول مرة ثانية.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => isLoading = false);
+      }
+    }
   }
 
   @override
@@ -191,12 +288,19 @@ class _LoginPageState extends State<LoginPage> {
                 const CircleAvatar(
                   radius: 43,
                   backgroundColor: purple,
-                  child: Icon(Icons.forum, color: Colors.white, size: 42),
+                  child: Icon(
+                    Icons.forum,
+                    color: Colors.white,
+                    size: 42,
+                  ),
                 ),
                 const SizedBox(height: 18),
                 const Text(
                   'مرحباً بك في QAREEB',
-                  style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    fontSize: 25,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
                 const SizedBox(height: 8),
                 const Text('سجّل اسمك ويوزرك حتى تظهر للأجهزة القريبة'),
@@ -212,16 +316,21 @@ class _LoginPageState extends State<LoginPage> {
                 const SizedBox(height: 14),
                 TextField(
                   controller: userController,
-                  maxLength: 4,
                   textDirection: TextDirection.ltr,
+                  textCapitalization: TextCapitalization.none,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(
+                      RegExp(r'[A-Za-z0-9._]'),
+                    ),
+                  ],
                   decoration: const InputDecoration(
-                    labelText: 'اليوزر (4 رموز)',
+                    labelText: 'اليوزر (4 رموز على الأقل)',
                     prefixIcon: Icon(Icons.alternate_email),
                   ),
                 ),
                 if (error.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.only(bottom: 8, top: 8),
                     child: Text(
                       error,
                       style: const TextStyle(color: Colors.red),
@@ -231,15 +340,20 @@ class _LoginPageState extends State<LoginPage> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton(
-                    onPressed: login,
-                    child: const Text('دخول وبدء البحث'),
+                    onPressed: isLoading ? null : login,
+                    child: Text(
+                      isLoading ? 'جاري التسجيل...' : 'تسجيل وحجز اليوزر',
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'هذا تسجيل محلي للاختبار فقط. حجز اليوزر عالمياً ومنع تكراره يحتاج خادماً واتصال إنترنت.',
+                  'حجز اليوزر يحتاج اتصال إنترنت. المحادثات القريبة تعمل عبر الاتصال المباشر بين الأجهزة.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: mutedText),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: mutedText,
+                  ),
                 ),
               ],
             ),
@@ -250,6 +364,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
+// الصفحة الرئيسية
 class NearbyHomePage extends StatefulWidget {
   final String name;
   final String user;
@@ -275,6 +390,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
 
   final ValueNotifier<List<Device>> devicesNotifier =
       ValueNotifier<List<Device>>([]);
+
   final Map<String, ValueNotifier<List<String>>> conversations = {};
 
   String status = 'اضغط بدء البحث حتى تظهر الأجهزة القريبة';
@@ -285,11 +401,13 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
 
   List<Device> get filteredDevices {
     final query = searchController.text.trim().toLowerCase();
+
     final others = devicesNotifier.value
         .where((device) => device.deviceName != myDeviceName)
         .toList();
 
     if (query.isEmpty) return others;
+
     return others.where((device) {
       return device.deviceName.toLowerCase().contains(query);
     }).toList();
@@ -310,7 +428,11 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
 
   String displayUser(String deviceName) {
     final start = deviceName.lastIndexOf('(@');
-    if (start == -1 || !deviceName.endsWith(')')) return 'غير معروف';
+
+    if (start == -1 || !deviceName.endsWith(')')) {
+      return 'غير معروف';
+    }
+
     return deviceName.substring(start + 2, deviceName.length - 1);
   }
 
@@ -318,13 +440,17 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
   void dispose() {
     stateSubscription?.cancel();
     dataSubscription?.cancel();
+
     nearby?.stopBrowsingForPeers();
     nearby?.stopAdvertisingPeer();
+
     searchController.dispose();
     devicesNotifier.dispose();
+
     for (final notifier in conversations.values) {
       notifier.dispose();
     }
+
     super.dispose();
   }
 
@@ -346,6 +472,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
 
           final oldIds =
               devicesNotifier.value.map((d) => d.deviceId).toSet();
+
           final newlyFound =
               list.where((d) => !oldIds.contains(d.deviceId)).toList();
 
@@ -354,6 +481,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
 
           for (final device in newlyFound) {
             if (device.deviceName == myDeviceName) continue;
+
             unawaited(
               QareebNotifications.showNearby(
                 displayName(device.deviceName),
@@ -372,6 +500,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
       dataSubscription = service.dataReceivedSubscription(
         callback: (dynamic data) {
           if (!mounted) return;
+
           final items = data is List ? data : [data];
 
           for (final item in items) {
@@ -381,12 +510,14 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
                   : Message.fromJson(jsonDecode(jsonEncode(item)));
 
               final notifier = conversationFor(decoded.deviceId);
+
               notifier.value = [
                 ...notifier.value,
                 'الطرف الآخر: ${decoded.message}',
               ];
 
               String senderName = 'شخص قريب';
+
               for (final device in devicesNotifier.value) {
                 if (device.deviceId == decoded.deviceId) {
                   senderName = displayName(device.deviceName);
@@ -401,7 +532,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
                 ),
               );
             } catch (_) {
-              // تجاهل البيانات غير المطابقة لصيغة الرسائل النصية.
+              // تجاهل البيانات غير المطابقة لصيغة الرسائل.
             }
           }
         },
@@ -416,8 +547,13 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
 
           await service.stopAdvertisingPeer();
           await service.stopBrowsingForPeers();
+
           await Future.delayed(const Duration(milliseconds: 300));
-          await service.startAdvertisingPeer(deviceName: myDeviceName);
+
+          await service.startAdvertisingPeer(
+            deviceName: myDeviceName,
+          );
+
           await service.startBrowsingForPeers();
 
           if (mounted) {
@@ -431,6 +567,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
       );
     } catch (e) {
       if (!mounted) return;
+
       setState(() {
         starting = false;
         status = 'تعذر تشغيل الاتصال: $e';
@@ -444,18 +581,28 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
 
     try {
       await service.stopBrowsingForPeers();
+
       await Future.delayed(const Duration(milliseconds: 300));
+
       await service.startBrowsingForPeers();
-      if (mounted) setState(() => status = 'تم تحديث البحث');
+
+      if (mounted) {
+        setState(() => status = 'تم تحديث البحث');
+      }
     } catch (e) {
-      if (mounted) setState(() => status = 'تعذر تحديث البحث: $e');
+      if (mounted) {
+        setState(() => status = 'تعذر تحديث البحث: $e');
+      }
     }
   }
 
   Future<void> connect(Device device) async {
     final service = nearby;
+
     if (service == null) {
-      if (mounted) setState(() => status = 'ابدأ البحث عن القريبين أولاً');
+      if (mounted) {
+        setState(() => status = 'ابدأ البحث عن القريبين أولاً');
+      }
       return;
     }
 
@@ -469,22 +616,34 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
         deviceID: device.deviceId,
         deviceName: device.deviceName,
       );
+
       if (mounted) {
-        setState(() => status =
-            'أرسلنا طلب اتصال إلى ${displayName(device.deviceName)}');
+        setState(() {
+          status =
+              'أرسلنا طلب اتصال إلى ${displayName(device.deviceName)}';
+        });
       }
     } catch (e) {
-      if (mounted) setState(() => status = 'تعذر تنفيذ الاتصال: $e');
+      if (mounted) {
+        setState(() => status = 'تعذر تنفيذ الاتصال: $e');
+      }
     }
   }
 
   Future<void> disconnect(Device device) async {
     final service = nearby;
-    if (service == null || device.state != SessionState.connected) return;
+
+    if (service == null ||
+        device.state != SessionState.connected) {
+      return;
+    }
+
     try {
       await service.disconnectPeer(deviceID: device.deviceId);
     } catch (e) {
-      if (mounted) setState(() => status = 'تعذر قطع الاتصال: $e');
+      if (mounted) {
+        setState(() => status = 'تعذر قطع الاتصال: $e');
+      }
     }
   }
 
@@ -502,17 +661,22 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
   Future<void> logout() async {
     await widget.prefs.remove('qareeb_name');
     await widget.prefs.remove('qareeb_user');
+
+    // لا نسجل الخروج من Firebase حتى تبقى الهوية المجهولة محفوظة.
     if (!mounted) return;
 
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute(builder: (_) => LoginPage(prefs: widget.prefs)),
+      MaterialPageRoute(
+        builder: (_) => LoginPage(prefs: widget.prefs),
+      ),
       (_) => false,
     );
   }
 
   void openProfile(Device device) {
     unawaited(connect(device));
+
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -636,10 +800,13 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
               child: SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
-                  onPressed: starting || started ? null : startNearby,
+                  onPressed:
+                      starting || started ? null : startNearby,
                   icon: const Icon(Icons.radar),
                   label: Text(
-                    starting ? 'جاري التشغيل...' : 'بدء البحث عن القريبين',
+                    starting
+                        ? 'جاري التشغيل...'
+                        : 'بدء البحث عن القريبين',
                   ),
                 ),
               ),
@@ -650,6 +817,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
                 valueListenable: devicesNotifier,
                 builder: (context, _, __) {
                   final visible = filteredDevices;
+
                   if (visible.isEmpty) {
                     return const Center(
                       child: Padding(
@@ -667,6 +835,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
                     itemCount: visible.length,
                     itemBuilder: (context, index) {
                       final device = visible[index];
+
                       return Card(
                         margin: const EdgeInsets.symmetric(
                           horizontal: 12,
@@ -702,9 +871,13 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
             const Padding(
               padding: EdgeInsets.all(10),
               child: Text(
-                'البحث يعرض الأجهزة القريبة المكتشفة فقط. اليوزر في هذه النسخة محفوظ محلياً.',
+                'البحث يعرض الأجهزة القريبة المكتشفة فقط. '
+                'حجز اليوزر يتم عبر Firebase.',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: mutedText),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: mutedText,
+                ),
               ),
             ),
           ],
@@ -714,6 +887,7 @@ class _NearbyHomePageState extends State<NearbyHomePage> {
   }
 }
 
+// الملف الشخصي للجهاز القريب
 class ProfilePage extends StatelessWidget {
   final Device device;
   final String displayName;
@@ -747,7 +921,11 @@ class ProfilePage extends StatelessWidget {
                 const CircleAvatar(
                   radius: 48,
                   backgroundColor: palePurple,
-                  child: Icon(Icons.person, color: purple, size: 52),
+                  child: Icon(
+                    Icons.person,
+                    color: purple,
+                    size: 52,
+                  ),
                 ),
                 const SizedBox(height: 18),
                 Text(
@@ -761,19 +939,28 @@ class ProfilePage extends StatelessWidget {
                 Text(
                   '@$username',
                   textDirection: TextDirection.ltr,
-                  style: const TextStyle(color: mutedText, fontSize: 16),
+                  style: const TextStyle(
+                    color: mutedText,
+                    fontSize: 16,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 ValueListenableBuilder<List<Device>>(
                   valueListenable: _deviceListNotifierFallback,
                   builder: (context, _, __) {
                     final state = currentDevice().state;
-                    final label = state == SessionState.connected
-                        ? 'متصل بالقرب منك'
-                        : state == SessionState.connecting
-                            ? 'جاري الاتصال'
-                            : 'غير متصل';
-                    return Text(label, style: const TextStyle(color: purple));
+
+                    final label =
+                        state == SessionState.connected
+                            ? 'متصل بالقرب منك'
+                            : state == SessionState.connecting
+                                ? 'جاري الاتصال'
+                                : 'غير متصل';
+
+                    return Text(
+                      label,
+                      style: const TextStyle(color: purple),
+                    );
                   },
                 ),
                 const SizedBox(height: 28),
@@ -787,9 +974,10 @@ class ProfilePage extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
-                  onPressed: currentDevice().state == SessionState.connected
-                      ? () => onDisconnect()
-                      : null,
+                  onPressed:
+                      currentDevice().state == SessionState.connected
+                          ? () => onDisconnect()
+                          : null,
                   icon: const Icon(Icons.link),
                   label: const Text('قطع الاتصال'),
                 ),
@@ -797,7 +985,10 @@ class ProfilePage extends StatelessWidget {
                 const Text(
                   'لا يمكن إرسال الرسائل قبل اكتمال الاتصال بين الهاتفين.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: mutedText),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: mutedText,
+                  ),
                 ),
               ],
             ),
@@ -808,9 +999,7 @@ class ProfilePage extends StatelessWidget {
   }
 }
 
-final ValueNotifier<List<Device>> _deviceListNotifierFallback =
-    ValueNotifier<List<Device>>([]);
-
+// صفحة المحادثة
 class ChatPage extends StatefulWidget {
   final String name;
   final String username;
@@ -847,22 +1036,32 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> sendMessage() async {
     final text = messageController.text.trim();
+
     if (text.isEmpty || sending) return;
 
     final device = widget.currentDevice();
+
     if (device.state != SessionState.connected) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('اتصل بالجهاز أولاً حتى ترسل رسالة')),
+          const SnackBar(
+            content: Text('اتصل بالجهاز أولاً حتى ترسل رسالة'),
+          ),
         );
       }
       return;
     }
 
     setState(() => sending = true);
+
     try {
       await widget.service?.sendMessage(widget.deviceId, text);
-      widget.messages.value = [...widget.messages.value, 'أنت: $text'];
+
+      widget.messages.value = [
+        ...widget.messages.value,
+        'أنت: $text',
+      ];
+
       messageController.clear();
     } catch (e) {
       if (mounted) {
@@ -871,7 +1070,9 @@ class _ChatPageState extends State<ChatPage> {
         );
       }
     } finally {
-      if (mounted) setState(() => sending = false);
+      if (mounted) {
+        setState(() => sending = false);
+      }
     }
   }
 
@@ -883,10 +1084,16 @@ class _ChatPageState extends State<ChatPage> {
         appBar: AppBar(
           title: Column(
             children: [
-              Text(widget.name, style: const TextStyle(fontSize: 18)),
+              Text(
+                widget.name,
+                style: const TextStyle(fontSize: 18),
+              ),
               Text(
                 '@${widget.username}',
-                style: const TextStyle(fontSize: 11, color: Colors.white70),
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Colors.white70,
+                ),
               ),
             ],
           ),
@@ -898,6 +1105,7 @@ class _ChatPageState extends State<ChatPage> {
               builder: (context, _, __) {
                 final state = widget.currentDevice().state;
                 final connected = state == SessionState.connected;
+
                 return Container(
                   width: double.infinity,
                   color: palePurple,
@@ -921,7 +1129,8 @@ class _ChatPageState extends State<ChatPage> {
                           style: const TextStyle(color: purple),
                         ),
                       ),
-                      if (!connected && state != SessionState.connecting)
+                      if (!connected &&
+                          state != SessionState.connecting)
                         TextButton(
                           onPressed: widget.onConnect,
                           child: const Text('اتصال'),
@@ -940,17 +1149,21 @@ class _ChatPageState extends State<ChatPage> {
                       child: Text('ابدأ المحادثة برسالة 👋'),
                     );
                   }
+
                   return ListView.builder(
                     padding: const EdgeInsets.all(14),
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final line = messages[index];
                       final mine = line.startsWith('أنت:');
+
                       return Align(
-                        alignment:
-                            mine ? Alignment.centerLeft : Alignment.centerRight,
+                        alignment: mine
+                            ? Alignment.centerLeft
+                            : Alignment.centerRight,
                         child: Container(
-                          constraints: const BoxConstraints(maxWidth: 290),
+                          constraints:
+                              const BoxConstraints(maxWidth: 290),
                           margin: const EdgeInsets.symmetric(vertical: 5),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 14,
