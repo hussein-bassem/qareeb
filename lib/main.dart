@@ -318,6 +318,58 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
+
+class QareebChatMessage {
+  final String id;
+  final String text;
+  final bool mine;
+  final int timestamp;
+  final String? replyTo;
+  final bool edited;
+
+  const QareebChatMessage({
+    required this.id,
+    required this.text,
+    required this.mine,
+    required this.timestamp,
+    this.replyTo,
+    this.edited = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'text': text,
+        'mine': mine,
+        'timestamp': timestamp,
+        'replyTo': replyTo,
+        'edited': edited,
+      };
+
+  factory QareebChatMessage.fromJson(Map<String, dynamic> json) =>
+      QareebChatMessage(
+        id: (json['id'] ?? '').toString(),
+        text: (json['text'] ?? '').toString(),
+        mine: json['mine'] == true,
+        timestamp: (json['timestamp'] as num?)?.toInt() ??
+            DateTime.now().millisecondsSinceEpoch,
+        replyTo: json['replyTo']?.toString(),
+        edited: json['edited'] == true,
+      );
+}
+
+String _encodeLocalMessage(QareebChatMessage message) =>
+    jsonEncode({'__qareeb_local': true, ...message.toJson()});
+
+QareebChatMessage? _decodeLocalMessage(String raw) {
+  try {
+    final value = jsonDecode(raw);
+    if (value is Map && value['__qareeb_local'] == true) {
+      return QareebChatMessage.fromJson(Map<String, dynamic>.from(value));
+    }
+  } catch (_) {}
+  return null;
+}
+
 // هيكل التطبيق والتنقل
 class MainShell extends StatefulWidget {
   final String name;
@@ -355,11 +407,97 @@ class _MainShellState extends State<MainShell> {
 
   String get ownDeviceName => '${widget.name} (@${widget.user})';
 
+  String _conversationKey(String id) => 'qareeb_chat_$id';
+
   ValueNotifier<List<String>> conversationFor(String id) {
-    return conversations.putIfAbsent(
-      id,
-      () => ValueNotifier<List<String>>([]),
-    );
+    return conversations.putIfAbsent(id, () {
+      final saved = widget.prefs.getStringList(_conversationKey(id)) ?? [];
+      return ValueNotifier<List<String>>(List<String>.from(saved));
+    });
+  }
+
+  Future<void> saveConversation(String id) async {
+    final notifier = conversations[id];
+    if (notifier == null) return;
+    await widget.prefs.setStringList(_conversationKey(id), notifier.value);
+  }
+
+  Future<void> handleIncomingPacket(String deviceId, String raw) async {
+    final list = conversationFor(deviceId);
+    try {
+      final packet = jsonDecode(raw);
+      if (packet is Map && packet['qareeb'] == 1) {
+        final type = packet['type']?.toString();
+        if (type == 'message') {
+          final msg = QareebChatMessage(
+            id: packet['id']?.toString() ??
+                DateTime.now().microsecondsSinceEpoch.toString(),
+            text: packet['text']?.toString() ?? '',
+            mine: false,
+            timestamp: (packet['timestamp'] as num?)?.toInt() ??
+                DateTime.now().millisecondsSinceEpoch,
+            replyTo: packet['replyTo']?.toString(),
+          );
+          if (msg.text.isEmpty || list.value.any(
+            (line) => _decodeLocalMessage(line)?.id == msg.id,
+          )) return;
+          list.value = [...list.value, _encodeLocalMessage(msg)];
+          await saveConversation(deviceId);
+          String sender = 'شخص قريب';
+          for (final device in devices.value) {
+            if (device.deviceId == deviceId) {
+              sender = displayName(device.deviceName);
+              break;
+            }
+          }
+          unawaited(QareebNotifications.showMessage(
+            senderName: sender,
+            message: msg.text,
+          ));
+          return;
+        }
+        if (type == 'edit') {
+          final target = packet['id']?.toString();
+          final text = packet['text']?.toString() ?? '';
+          final updated = <String>[];
+          for (final line in list.value) {
+            final old = _decodeLocalMessage(line);
+            if (old != null && old.id == target) {
+              updated.add(_encodeLocalMessage(QareebChatMessage(
+                id: old.id,
+                text: text,
+                mine: false,
+                timestamp: old.timestamp,
+                replyTo: old.replyTo,
+                edited: true,
+              )));
+            } else {
+              updated.add(line);
+            }
+          }
+          list.value = updated;
+          await saveConversation(deviceId);
+          return;
+        }
+      }
+    } catch (_) {
+      // Older app versions send plain text. Keep compatibility.
+    }
+
+    if (raw.isNotEmpty) {
+      final legacy = QareebChatMessage(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        text: raw,
+        mine: false,
+        timestamp: DateTime.now().millisecondsSinceEpoch,
+      );
+      list.value = [...list.value, _encodeLocalMessage(legacy)];
+      await saveConversation(deviceId);
+      unawaited(QareebNotifications.showMessage(
+        senderName: 'شخص قريب',
+        message: raw,
+      ));
+    }
   }
 
   String displayName(String value) {
@@ -433,37 +571,19 @@ class _MainShellState extends State<MainShell> {
       dataSubscription = nearby.dataReceivedSubscription(
         callback: (dynamic data) {
           if (!mounted) return;
-
           final items = data is List ? data : [data];
-
           for (final item in items) {
             try {
               final message = item is Message
                   ? item
                   : Message.fromJson(jsonDecode(jsonEncode(item)));
-
-              final list = conversationFor(message.deviceId);
-              list.value = [
-                ...list.value,
-                'الطرف الآخر: ${message.message}',
-              ];
-
-              String sender = 'شخص قريب';
-
-              for (final device in devices.value) {
-                if (device.deviceId == message.deviceId) {
-                  sender = displayName(device.deviceName);
-                  break;
-                }
-              }
-
-              unawaited(
-                QareebNotifications.showMessage(
-                  senderName: sender,
-                  message: message.message.toString(),
-                ),
-              );
-            } catch (_) {}
+              unawaited(handleIncomingPacket(
+                message.deviceId,
+                message.message.toString(),
+              ));
+            } catch (e) {
+              debugPrint('QAREEB receive error: $e');
+            }
           }
         },
       );
@@ -559,6 +679,8 @@ class _MainShellState extends State<MainShell> {
           deviceId: device.deviceId,
           service: service,
           messages: conversationFor(device.deviceId),
+          prefs: widget.prefs,
+          onMessagesChanged: () => saveConversation(device.deviceId),
           currentDevice: () => devices.value.firstWhere(
             (d) => d.deviceId == device.deviceId,
             orElse: () => device,
@@ -1146,6 +1268,8 @@ class ChatPage extends StatefulWidget {
   final String deviceId;
   final NearbyService? service;
   final ValueNotifier<List<String>> messages;
+  final SharedPreferences prefs;
+  final Future<void> Function() onMessagesChanged;
   final Device Function() currentDevice;
   final Future<void> Function() onConnect;
 
@@ -1156,6 +1280,8 @@ class ChatPage extends StatefulWidget {
     required this.deviceId,
     required this.service,
     required this.messages,
+    required this.prefs,
+    required this.onMessagesChanged,
     required this.currentDevice,
     required this.onConnect,
   });
@@ -1167,6 +1293,7 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final controller = TextEditingController();
   bool sending = false;
+  String? replyToId;
 
   @override
   void dispose() {
@@ -1174,28 +1301,47 @@ class _ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
-  Future<void> send() async {
-    final text = controller.text.trim();
-    if (text.isEmpty || sending) return;
+  String _newId() => '${DateTime.now().microsecondsSinceEpoch}';
 
+  Future<void> _sendPacket(Map<String, dynamic> packet) async {
     if (widget.currentDevice().state != SessionState.connected) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('اتصل بالجهاز أولاً حتى ترسل رسالة'),
-        ),
+        const SnackBar(content: Text('اتصل بالجهاز أولاً حتى ترسل رسالة')),
       );
       return;
     }
+    await widget.service?.sendMessage(widget.deviceId, jsonEncode(packet));
+  }
 
+  Future<void> send() async {
+    final text = controller.text.trim();
+    if (text.isEmpty || sending) return;
     setState(() => sending = true);
-
     try {
-      await widget.service?.sendMessage(widget.deviceId, text);
+      final id = _newId();
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      await _sendPacket({
+        'qareeb': 1,
+        'type': 'message',
+        'id': id,
+        'text': text,
+        'timestamp': timestamp,
+        'replyTo': replyToId,
+      });
+      final local = QareebChatMessage(
+        id: id,
+        text: text,
+        mine: true,
+        timestamp: timestamp,
+        replyTo: replyToId,
+      );
       widget.messages.value = [
         ...widget.messages.value,
-        'أنت: $text',
+        _encodeLocalMessage(local),
       ];
+      await widget.onMessagesChanged();
       controller.clear();
+      setState(() => replyToId = null);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1205,6 +1351,99 @@ class _ChatPageState extends State<ChatPage> {
     } finally {
       if (mounted) setState(() => sending = false);
     }
+  }
+
+  Future<void> editMessage(QareebChatMessage message) async {
+    final age = DateTime.now().millisecondsSinceEpoch - message.timestamp;
+    if (!message.mine || age > const Duration(minutes: 10).inMilliseconds) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('انتهت مهلة تعديل هذه الرسالة')),
+      );
+      return;
+    }
+    final editController = TextEditingController(text: message.text);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('تعديل الرسالة'),
+        content: TextField(
+          controller: editController,
+          autofocus: true,
+          maxLines: 4,
+          decoration: const InputDecoration(hintText: 'اكتب النص الجديد'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, editController.text.trim()),
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+    final newText = result?.trim() ?? '';
+    editController.dispose();
+    if (newText.isEmpty || newText == message.text) return;
+    try {
+      await _sendPacket({
+        'qareeb': 1,
+        'type': 'edit',
+        'id': message.id,
+        'text': newText,
+      });
+      widget.messages.value = widget.messages.value.map((line) {
+        final old = _decodeLocalMessage(line);
+        if (old == null || old.id != message.id) return line;
+        return _encodeLocalMessage(QareebChatMessage(
+          id: old.id,
+          text: newText,
+          mine: true,
+          timestamp: old.timestamp,
+          replyTo: old.replyTo,
+          edited: true,
+        ));
+      }).toList();
+      await widget.onMessagesChanged();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تعديل الرسالة: $e')),
+        );
+      }
+    }
+  }
+
+  void _showMessageActions(QareebChatMessage message) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: surface,
+      builder: (context) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.reply, color: purpleLight),
+              title: const Text('الرد على الرسالة'),
+              onTap: () {
+                Navigator.pop(context);
+                setState(() => replyToId = message.id);
+              },
+            ),
+            if (message.mine)
+              ListTile(
+                leading: const Icon(Icons.edit, color: purpleLight),
+                title: const Text('تعديل الرسالة'),
+                onTap: () {
+                  Navigator.pop(context);
+                  editMessage(message);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -1217,10 +1456,8 @@ class _ChatPageState extends State<ChatPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(widget.name),
-              Text(
-                '@${widget.username}',
-                style: const TextStyle(fontSize: 11, color: muted),
-              ),
+              Text('@${widget.username}',
+                  style: const TextStyle(fontSize: 11, color: muted)),
             ],
           ),
         ),
@@ -1231,7 +1468,6 @@ class _ChatPageState extends State<ChatPage> {
               builder: (context, _, __) {
                 final connected =
                     widget.currentDevice().state == SessionState.connected;
-
                 return Container(
                   width: double.infinity,
                   color: surface2,
@@ -1239,16 +1475,10 @@ class _ChatPageState extends State<ChatPage> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(
-                        connected ? Icons.wifi : Icons.wifi_off,
-                        color: purpleLight,
-                      ),
+                      Icon(connected ? Icons.wifi : Icons.wifi_off,
+                          color: purpleLight),
                       const SizedBox(width: 8),
-                      Text(
-                        connected
-                            ? 'متصل بالقرب منك'
-                            : 'غير متصل',
-                      ),
+                      Text(connected ? 'متصل بالقرب منك' : 'غير متصل'),
                       if (!connected)
                         TextButton(
                           onPressed: widget.onConnect,
@@ -1262,7 +1492,19 @@ class _ChatPageState extends State<ChatPage> {
             Expanded(
               child: ValueListenableBuilder<List<String>>(
                 valueListenable: widget.messages,
-                builder: (context, messages, _) {
+                builder: (context, rawMessages, _) {
+                  final messages = rawMessages.map((raw) {
+                    final parsed = _decodeLocalMessage(raw);
+                    if (parsed != null) return parsed;
+                    final mine = raw.startsWith('أنت:');
+                    return QareebChatMessage(
+                      id: 'legacy-${raw.hashCode}',
+                      text: raw.replaceFirst('أنت: ', '')
+                          .replaceFirst('الطرف الآخر: ', ''),
+                      mine: mine,
+                      timestamp: 0,
+                    );
+                  }).toList();
                   if (messages.isEmpty) {
                     return const EmptyState(
                       icon: Icons.waving_hand_outlined,
@@ -1270,33 +1512,59 @@ class _ChatPageState extends State<ChatPage> {
                       subtitle: 'أرسل أول رسالة إلى الشخص القريب.',
                     );
                   }
-
                   return ListView.builder(
                     padding: const EdgeInsets.all(14),
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
-                      final line = messages[index];
-                      final mine = line.startsWith('أنت:');
-
+                      final message = messages[index];
+                      final reply = message.replyTo == null
+                          ? null
+                          : messages.where((m) => m.id == message.replyTo)
+                              .cast<QareebChatMessage?>()
+                              .firstWhere((m) => m != null, orElse: () => null);
                       return Align(
-                        alignment: mine
+                        alignment: message.mine
                             ? Alignment.centerLeft
                             : Alignment.centerRight,
-                        child: Container(
-                          constraints:
-                              const BoxConstraints(maxWidth: 290),
-                          margin: const EdgeInsets.symmetric(vertical: 5),
-                          padding: const EdgeInsets.all(13),
-                          decoration: BoxDecoration(
-                            color: mine
-                                ? const Color(0xFF49356F)
-                                : surface2,
-                            borderRadius: BorderRadius.circular(17),
-                          ),
-                          child: Text(
-                            line
-                                .replaceFirst('أنت: ', '')
-                                .replaceFirst('الطرف الآخر: ', ''),
+                        child: GestureDetector(
+                          onLongPress: () => _showMessageActions(message),
+                          child: Container(
+                            constraints: const BoxConstraints(maxWidth: 290),
+                            margin: const EdgeInsets.symmetric(vertical: 5),
+                            padding: const EdgeInsets.all(13),
+                            decoration: BoxDecoration(
+                              color: message.mine
+                                  ? const Color(0xFF49356F)
+                                  : surface2,
+                              borderRadius: BorderRadius.circular(17),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (reply != null)
+                                  Container(
+                                    padding: const EdgeInsets.all(7),
+                                    margin: const EdgeInsets.only(bottom: 7),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black12,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text('رد على: ${reply.text}',
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            color: purpleLight, fontSize: 12)),
+                                  ),
+                                Text(message.text),
+                                if (message.edited)
+                                  const Padding(
+                                    padding: EdgeInsets.only(top: 4),
+                                    child: Text('تم التعديل',
+                                        style: TextStyle(
+                                            color: muted, fontSize: 10)),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
                       );
@@ -1305,6 +1573,21 @@ class _ChatPageState extends State<ChatPage> {
                 },
               ),
             ),
+            if (replyToId != null)
+              Container(
+                margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+                padding: const EdgeInsets.all(8),
+                color: surface2,
+                child: Row(
+                  children: [
+                    const Expanded(child: Text('جاري الرد على رسالة')),
+                    IconButton(
+                      onPressed: () => setState(() => replyToId = null),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+              ),
             SafeArea(
               child: Padding(
                 padding: const EdgeInsets.all(10),
@@ -1315,280 +1598,4 @@ class _ChatPageState extends State<ChatPage> {
                         controller: controller,
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => send(),
-                        decoration: const InputDecoration(
-                          hintText: 'اكتب رسالة...',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton.filled(
-                      onPressed: sending ? null : send,
-                      icon: const Icon(Icons.send),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// عناصر التصميم
-class BrandMark extends StatelessWidget {
-  final double size;
-
-  const BrandMark({super.key, this.size = 55});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [purpleLight, purple, Color(0xFF6844A8)],
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-        ),
-        borderRadius: BorderRadius.circular(size * .32),
-        boxShadow: [
-          BoxShadow(
-            color: purple.withOpacity(.25),
-            blurRadius: 22,
-            spreadRadius: 2,
-          ),
-        ],
-      ),
-      child: Icon(
-        Icons.forum_rounded,
-        color: Colors.white,
-        size: size * .52,
-      ),
-    );
-  }
-}
-
-class QuickTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const QuickTile({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(19),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: surface,
-          borderRadius: BorderRadius.circular(19),
-          border: Border.all(color: Colors.white10),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, color: purpleLight, size: 26),
-            const SizedBox(height: 15),
-            Text(
-              title,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              subtitle,
-              style: const TextStyle(color: muted, fontSize: 11),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class SettingsTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const SettingsTile({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(
-        horizontal: 20,
-        vertical: 5,
-      ),
-      leading: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: surface2,
-          borderRadius: BorderRadius.circular(13),
-        ),
-        child: Icon(icon, color: purpleLight),
-      ),
-      title: Text(title),
-      subtitle: Text(
-        subtitle,
-        style: const TextStyle(color: muted, fontSize: 12),
-      ),
-      trailing: const Icon(
-        Icons.chevron_left,
-        color: muted,
-      ),
-      onTap: onTap,
-    );
-  }
-}
-
-class EmptyState extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-
-  const EmptyState({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(30),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: purpleLight, size: 55),
-            const SizedBox(height: 17),
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.bold,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              subtitle,
-              style: const TextStyle(color: muted),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class ComingSoonPage extends StatelessWidget {
-  final String title;
-  final String subtitle;
-  final String description;
-  final IconData icon;
-
-  const ComingSoonPage({
-    super.key,
-    required this.title,
-    required this.subtitle,
-    required this.description,
-    required this.icon,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: background,
-      body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(28),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: 110,
-                  height: 110,
-                  decoration: BoxDecoration(
-                    color: surface2,
-                    borderRadius: BorderRadius.circular(32),
-                  ),
-                  child: Icon(
-                    icon,
-                    size: 55,
-                    color: purpleLight,
-                  ),
-                ),
-                const SizedBox(height: 25),
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 27,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  subtitle,
-                  style: const TextStyle(color: muted),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  description,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: muted),
-                ),
-                const SizedBox(height: 24),
-                const Chip(
-                  avatar: Icon(Icons.construction, color: purpleLight),
-                  label: Text('قيد التطوير'),
-                  backgroundColor: surface2,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-void showInfo(BuildContext context, String title, String message) {
-  showDialog(
-    context: context,
-    builder: (_) => AlertDialog(
-      backgroundColor: surface,
-      title: Text(title),
-      content: Text(message),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('حسناً'),
-        ),
-      ],
-    ),
-  );
-}
+         
