@@ -40,18 +40,16 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
 
-          echo "Checking Android SDK..."
           test -d "$ANDROID_HOME/platforms/android-35" || {
             echo "Android SDK platform 35 is missing."
             ls -la "$ANDROID_HOME/platforms" || true
             exit 1
           }
 
-          echo "Checking installed NDK..."
-          if [ ! -d "$ANDROID_HOME/ndk" ]; then
+          test -d "$ANDROID_HOME/ndk" || {
             echo "No NDK directory found."
             exit 1
-          fi
+          }
 
           NDK_VERSION=$(find "$ANDROID_HOME/ndk" \
             -mindepth 1 -maxdepth 1 -type d \
@@ -171,29 +169,29 @@ jobs:
               s
           )
 
-          dependency = 'coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"'
+          dependency = '    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"'
 
           if 'desugar_jdk_libs' not in s:
               match = re.search(r'(?m)^dependencies\s*\{', s)
 
-              if not match:
-                  raise Exception("App dependencies block not found")
+              if match:
+                  start = match.end()
+                  depth = 1
+                  i = start
 
-              start = match.end()
-              depth = 1
-              i = start
+                  while i < len(s) and depth:
+                      if s[i] == '{':
+                          depth += 1
+                      elif s[i] == '}':
+                          depth -= 1
+                      i += 1
 
-              while i < len(s) and depth:
-                  if s[i] == '{':
-                      depth += 1
-                  elif s[i] == '}':
-                      depth -= 1
-                  i += 1
+                  if depth:
+                      raise Exception("Invalid dependencies block")
 
-              if depth:
-                  raise Exception("Invalid dependencies block")
-
-              s = s[:i-1] + '\n    ' + dependency + '\n' + s[i-1:]
+                  s = s[:i-1] + '\n' + dependency + '\n' + s[i-1:]
+              else:
+                  s += '\n\ndependencies {\n' + dependency + '\n}\n'
 
           app.write_text(s)
 
@@ -238,7 +236,6 @@ jobs:
           '''
 
           root.write_text(s)
-
           print("QAREEB Gradle configuration completed.")
           PY
 
