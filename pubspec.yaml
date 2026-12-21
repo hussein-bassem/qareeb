@@ -12,6 +12,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   flutter_nearby_connections_plus: ^1.2.2
   shared_preferences: ^2.3.2
+  flutter_local_notifications: ^19.5.0
 
 dev_dependencies:
   flutter_test:
