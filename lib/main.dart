@@ -65,7 +65,7 @@ class QareebApp extends StatelessWidget {
           centerTitle: true,
           elevation: 0,
         ),
-        cardTheme: CardThemeData(
+        cardTheme: CardTheme(
           color: darkSurface,
           elevation: 0,
           shape: RoundedRectangleBorder(
