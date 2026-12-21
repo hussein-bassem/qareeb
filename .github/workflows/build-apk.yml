@@ -37,6 +37,7 @@ jobs:
       - name: Install Android SDK
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n 1)"
+
           if [ -z "$SDKMANAGER" ]; then
             echo "sdkmanager not found"
             exit 1
@@ -61,9 +62,6 @@ jobs:
           import re
 
           p = Path("android/app/build.gradle")
-          if not p.exists():
-              raise Exception("android/app/build.gradle not found")
-
           s = p.read_text()
 
           s = re.sub(
@@ -71,11 +69,13 @@ jobs:
               'compileSdkVersion 35',
               s
           )
+
           s = re.sub(
               r'compileSdk\s*=\s*flutter\.compileSdkVersion',
               'compileSdk = 35',
               s
           )
+
           s = re.sub(
               r'compileSdk\s+flutter\.compileSdkVersion',
               'compileSdk 35',
@@ -108,7 +108,7 @@ jobs:
               if re.search(r'compileOptions\s*\{', s):
                   s = re.sub(
                       r'(compileOptions\s*\{)',
-                      r'\1\n        coreLibraryDesugaringEnabled true',
+                      r'\1\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n        coreLibraryDesugaringEnabled true',
                       s,
                       count=1
                   )
@@ -193,25 +193,51 @@ jobs:
           print("Gradle versions configured")
           PY
 
-      - name: Configure plugin namespaces
+      - name: Configure Android plugin namespaces and JVM
         working-directory: build_project
         run: |
           cat >> android/build.gradle <<'EOF'
 
-          // Add a namespace to Android library plugins that do not define one.
           subprojects { project ->
-              project.plugins.withId("com.android.library") {
+
+              def configureAndroid = {
                   def androidExtension = project.extensions.findByName("android")
-                  if (androidExtension != null && !androidExtension.namespace) {
-                      def pluginNamespace = project.group?.toString()
-                      if (pluginNamespace == null ||
-                          pluginNamespace == "unspecified") {
-                          pluginNamespace = "com.qareeb.plugins." +
-                              project.name.replaceAll("[^A-Za-z0-9]", "")
+
+                  if (androidExtension != null) {
+                      if (!androidExtension.namespace) {
+                          def pluginNamespace = project.group?.toString()
+
+                          if (pluginNamespace == null ||
+                              pluginNamespace == "unspecified") {
+                              pluginNamespace = "com.qareeb.plugins." +
+                                  project.name.replaceAll("[^A-Za-z0-9]", "")
+                          }
+
+                          androidExtension.namespace = pluginNamespace
+                          println("Added namespace to " + project.name +
+                              ": " + pluginNamespace)
                       }
-                      androidExtension.namespace = pluginNamespace
-                      println("Added namespace to " + project.name +
-                          ": " + pluginNamespace)
+
+                      androidExtension.compileOptions.sourceCompatibility =
+                          JavaVersion.VERSION_17
+
+                      androidExtension.compileOptions.targetCompatibility =
+                          JavaVersion.VERSION_17
+                  }
+              }
+
+              project.plugins.withId("com.android.library") {
+                  configureAndroid()
+              }
+
+              project.plugins.withId("com.android.application") {
+                  configureAndroid()
+              }
+
+              project.tasks.configureEach { task ->
+                  if (task.name.toLowerCase().contains("kotlin") &&
+                      task.hasProperty("kotlinOptions")) {
+                      task.kotlinOptions.jvmTarget = "17"
                   }
               }
           }
@@ -241,8 +267,9 @@ jobs:
 
           if missing:
               marker = "<application"
+
               if marker not in s:
-                  raise Exception("Application tag not found in manifest")
+                  raise Exception("Application tag not found")
 
               s = s.replace(
                   marker,
