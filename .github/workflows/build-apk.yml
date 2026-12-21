@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -30,9 +30,6 @@ jobs:
           flutter-version: '3.22.0'
           channel: stable
           cache: true
-
-      - name: Check Flutter
-        run: flutter doctor -v
 
       - name: Get dependencies
         run: flutter pub get
@@ -46,7 +43,7 @@ jobs:
             cp pubspec.lock build_project/
           fi
 
-      - name: Configure Android build
+      - name: Configure Android
         working-directory: build_project
         shell: bash
         run: |
@@ -55,105 +52,70 @@ jobs:
           import re
 
           app = Path("android/app/build.gradle")
-          text = app.read_text()
+          s = app.read_text()
 
-          text = re.sub(
-              r'compileSdkVersion\s+\d+',
-              'compileSdkVersion 35',
-              text
-          )
-          text = re.sub(
-              r'compileSdk\s+\d+',
-              'compileSdk 35',
-              text
+          s = re.sub(
+              r'(?m)^\s*compileSdk(?:Version)?\s*(?:=)?\s*.*$',
+              '    compileSdk = 35',
+              s
           )
 
-          if 'ndkVersion' in text:
-              text = re.sub(
-                  r'ndkVersion\s+["\'][^"\']+["\']',
-                  'ndkVersion "26.1.10909125"',
-                  text
-              )
-          else:
-              text = text.replace(
-                  'android {',
-                  'android {\n    ndkVersion "26.1.10909125"',
-                  1
-              )
-
-          text = re.sub(
-              r'targetCompatibility\s+JavaVersion\.VERSION_?\d+',
-              'targetCompatibility JavaVersion.VERSION_17',
-              text
-          )
-          text = re.sub(
-              r'sourceCompatibility\s+JavaVersion\.VERSION_?\d+',
-              'sourceCompatibility JavaVersion.VERSION_17',
-              text
+          s = re.sub(
+              r'(?m)^\s*ndkVersion\s*(?:=)?\s*.*$',
+              '    ndkVersion = "26.1.10909125"',
+              s
           )
 
-          if 'coreLibraryDesugaringEnabled' not in text:
-              text = text.replace(
+          if 'coreLibraryDesugaringEnabled' not in s:
+              s = s.replace(
                   'compileOptions {',
                   'compileOptions {\n        coreLibraryDesugaringEnabled true',
                   1
               )
 
-          if 'coreLibraryDesugaring ' not in text:
-              text = text.replace(
+          if 'coreLibraryDesugaring ' not in s:
+              s = s.replace(
                   'dependencies {',
                   'dependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"',
                   1
               )
 
-          text = re.sub(
+          s = re.sub(
               r'jvmTarget\s*=\s*["\'][^"\']+["\']',
-              'jvmTarget = "17"',
-              text
+              'jvmTarget = "1.8"',
+              s
           )
 
-          app.write_text(text)
+          app.write_text(s)
 
           root = Path("android/build.gradle")
-          root_text = root.read_text()
+          s = root.read_text()
 
-          root_text += '''
+          s += '''
 
           subprojects { project ->
-              project.plugins.withId("com.android.library") {
-                  def androidExt = project.extensions.findByName("android")
-                  if (androidExt != null) {
-                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
-                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
-                  }
-              }
-
-              project.plugins.withId("com.android.application") {
-                  def androidExt = project.extensions.findByName("android")
-                  if (androidExt != null) {
-                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
-                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
-                  }
-              }
-
               project.plugins.withId("org.jetbrains.kotlin.android") {
-                  project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-                      kotlinOptions.jvmTarget = "17"
+                  project.tasks.withType(
+                      org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+                  ).configureEach {
+                      kotlinOptions.jvmTarget = "1.8"
                   }
               }
 
               project.plugins.withId("kotlin-android") {
-                  project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-                      kotlinOptions.jvmTarget = "17"
+                  project.tasks.withType(
+                      org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+                  ).configureEach {
+                      kotlinOptions.jvmTarget = "1.8"
                   }
               }
           }
           '''
 
-          root.write_text(root_text)
+          root.write_text(s)
           PY
 
-      - name: Build release APK
+      - name: Build APK
         working-directory: build_project
         run: flutter build apk --release
 
