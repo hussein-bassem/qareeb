@@ -4,7 +4,11 @@ name: Build QAREEB Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -14,101 +18,167 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Flutter
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.22.0'
+          channel: stable
           cache: true
 
-      - name: Generate project
-        run: flutter create --platforms=android,ios --org com.qareeb.app --project-name qareeb build_project
-
-      - name: Copy source
+      - name: Install Android SDK 35
+        shell: bash
         run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager --install "platforms;android-35"
+          sdkmanager --install "build-tools;35.0.0"
+          sdkmanager --install "ndk;26.1.10909125"
+
+      - name: Generate Android project
+        run: |
+          flutter create --platforms=android --org com.qareeb.app --project-name qareeb build_project
           cp pubspec.yaml build_project/pubspec.yaml
           rm -rf build_project/lib
           mkdir -p build_project/lib
           cp -r lib/. build_project/lib/
-
-      - name: Configure Android permissions
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("build_project/android/app/src/main/AndroidManifest.xml")
-          s = p.read_text()
-          permissions = '''
-              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
-              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
-              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
-              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
-              <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>
-          '''
-          s = s.replace("<application", permissions + "\n    <application", 1)
-          p.write_text(s)
-          PY
+          if [ -f pubspec.lock ]; then
+            cp pubspec.lock build_project/pubspec.lock
+          fi
 
       - name: Get dependencies
         working-directory: build_project
         run: flutter pub get
 
-      - name: Fix nearby plugin Gradle
+      - name: Configure Android build
+        working-directory: build_project
+        shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
-          p = Path.home() / ".pub-cache/hosted/pub.dev/flutter_nearby_connections_plus-1.2.2/android/build.gradle"
-          content = """group 'com.nankai.flutter_nearby_connections'
-          version '1.0-SNAPSHOT'
+          app = Path("android/app/build.gradle")
+          s = app.read_text()
 
-          apply plugin: 'com.android.library'
-          apply plugin: 'kotlin-android'
+          # Android SDK 35
+          s = re.sub(
+              r'(?m)^\s*compileSdkVersion\s+.*$',
+              '    compileSdkVersion 35',
+              s,
+              count=1
+          )
+          s = re.sub(
+              r'(?m)^\s*compileSdk\s+.*$',
+              '    compileSdk 35',
+              s,
+              count=1
+          )
 
-          android {
-              compileSdkVersion 34
+          # Android NDK
+          if re.search(r'(?m)^\s*ndkVersion\s+', s):
+              s = re.sub(
+                  r'(?m)^\s*ndkVersion\s+.*$',
+                  '    ndkVersion "26.1.10909125"',
+                  s,
+                  count=1
+              )
+          else:
+              s = s.replace(
+                  'android {',
+                  'android {\n    ndkVersion "26.1.10909125"',
+                  1
+              )
 
-              sourceSets {
-                  main.java.srcDirs += 'src/main/kotlin'
+          # Enable desugaring
+          if 'coreLibraryDesugaringEnabled' not in s:
+              s = s.replace(
+                  'compileOptions {',
+                  'compileOptions {\n        coreLibraryDesugaringEnabled true',
+                  1
+              )
+
+          if 'coreLibraryDesugaringEnabled' not in s:
+              raise Exception("Could not enable core library desugaring")
+
+          # Add desugaring dependency
+          if 'desugar_jdk_libs' not in s:
+              match = re.search(r'(?m)^dependencies\s*\{', s)
+              if not match:
+                  raise Exception("Dependencies block not found")
+
+              pos = match.end()
+              s = (
+                  s[:pos]
+                  + '\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"'
+                  + s[pos:]
+              )
+
+          app.write_text(s)
+
+          # Use newer AAPT2 for Android SDK 35
+          gradle_props = Path("android/gradle.properties")
+          props = gradle_props.read_text() if gradle_props.exists() else ""
+
+          aapt_line = "android.aapt2Version=8.6.1-11315950"
+
+          props = re.sub(
+              r'(?m)^android\.aapt2Version=.*\n?',
+              '',
+              props
+          )
+          gradle_props.write_text(props.rstrip() + "\n" + aapt_line + "\n")
+
+          # Add missing namespaces to Android library plugins
+          root = Path("android/build.gradle")
+          root_text = root.read_text()
+
+          root_text += '''
+
+          subprojects { project ->
+              project.plugins.withId("com.android.library") {
+                  def androidExt = project.extensions.findByName("android")
+                  def names = [
+                      "flutter_local_notifications": "com.dexterous.flutterlocalnotifications",
+                      "flutter_nearby_connections_plus": "com.nankai.flutter_nearby_connections",
+                      "shared_preferences_android": "io.flutter.plugins.sharedpreferences"
+                  ]
+
+                  if (androidExt != null &&
+                      (androidExt.namespace == null || androidExt.namespace.trim().isEmpty()) &&
+                      names.containsKey(project.name)) {
+                      androidExt.namespace = names[project.name]
+                  }
               }
 
-              defaultConfig {
-                  minSdkVersion 16
-                  targetSdkVersion 34
+              project.plugins.withId("org.jetbrains.kotlin.android") {
+                  project.tasks.withType(
+                      org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+                  ).configureEach {
+                      kotlinOptions.jvmTarget = "1.8"
+                  }
               }
-              lintOptions {
-                  disable 'InvalidPackage'
+
+              project.plugins.withId("kotlin-android") {
+                  project.tasks.withType(
+                      org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+                  ).configureEach {
+                      kotlinOptions.jvmTarget = "1.8"
+                  }
               }
           }
+          '''
 
-          repositories {
-              google()
-              mavenCentral()
-          }
-          dependencies {
-              api 'com.google.android.gms:play-services-nearby:18.5.0'
-              implementation 'com.google.code.gson:gson:2.10.1'
-              implementation 'com.google.android.gms:play-services-location:17.1.0'
-              implementation 'androidx.core:core-ktx:1.9.0'
-              implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.7.10'
-          }
-          """
-          if not p.exists():
-              raise SystemExit("Nearby plugin Gradle file was not found")
+          root.write_text(root_text)
 
-          p.write_text(content)
-          print("Nearby plugin Gradle configuration replaced")
+          print("Android SDK, AAPT2 and desugaring configured.")
           PY
 
-      - name: Build APK
+      - name: Build release APK
         working-directory: build_project
         run: flutter build apk --release
 
@@ -117,3 +187,4 @@ jobs:
         with:
           name: qareeb-android-apk
           path: build_project/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
