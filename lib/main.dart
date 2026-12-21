@@ -1,51 +1,126 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_nearby_connections_plus/flutter_nearby_connections_plus.dart';
-
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  runApp(const QareebConnectionTest());
-}
 
 const purple = Color(0xFF7652C8);
 
-class QareebConnectionTest extends StatelessWidget {
-  const QareebConnectionTest({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'QAREEB Connection Test',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: purple),
-        useMaterial3: true,
-      ),
-      home: const ConnectionPage(),
-    );
-  }
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+  runApp(QareebTestApp(prefs: prefs));
 }
 
-class ConnectionPage extends StatefulWidget {
-  const ConnectionPage({super.key});
+class QareebTestApp extends StatelessWidget {
+  final SharedPreferences prefs;
+  const QareebTestApp({super.key, required this.prefs});
 
   @override
-  State<ConnectionPage> createState() => _ConnectionPageState();
+  Widget build(BuildContext context) => MaterialApp(
+    debugShowCheckedModeBanner: false,
+    title: 'QAREEB',
+    theme: ThemeData(
+      useMaterial3: true,
+      colorScheme: ColorScheme.fromSeed(seedColor: purple),
+      scaffoldBackgroundColor: const Color(0xFFF8F6FC),
+      appBarTheme: const AppBarTheme(backgroundColor: purple, foregroundColor: Colors.white, centerTitle: true),
+    ),
+    home: LoginPage(prefs: prefs),
+  );
 }
 
-class _ConnectionPageState extends State<ConnectionPage> {
+class LoginPage extends StatefulWidget {
+  final SharedPreferences prefs;
+  const LoginPage({super.key, required this.prefs});
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
   final nameController = TextEditingController();
-  final messageController = TextEditingController();
+  final userController = TextEditingController();
+  String error = '';
 
+  bool validUser(String value) =>
+      value.length == 4 &&
+      !value.startsWith('.') &&
+      !value.endsWith('.') &&
+      RegExp(r'^[A-Za-z0-9._،]+$').hasMatch(value);
+
+  Future<void> login() async {
+    final name = nameController.text.trim();
+    final user = userController.text.trim();
+    if (name.isEmpty || !validUser(user)) {
+      setState(() => error = 'اكتب الاسم ويوزر من 4 رموز. النقطة لا تكون بالبداية أو النهاية.');
+      return;
+    }
+    await widget.prefs.setString('qareeb_name', name);
+    await widget.prefs.setString('qareeb_user', user);
+    if (!mounted) return;
+    Navigator.pushReplacement(context, MaterialPageRoute(
+      builder: (_) => NearbyChatPage(name: name, user: user, prefs: widget.prefs),
+    ));
+  }
+
+  @override
+  void dispose() {
+    nameController.dispose();
+    userController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Directionality(
+    textDirection: TextDirection.rtl,
+    child: Scaffold(
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(children: [
+            const CircleAvatar(radius: 43, backgroundColor: purple, child: Icon(Icons.forum, color: Colors.white, size: 42)),
+            const SizedBox(height: 18),
+            const Text('مرحباً بك في QAREEB', style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('سجّل اسمك ويوزرك حتى تظهر للأجهزة القريبة'),
+            const SizedBox(height: 28),
+            TextField(controller: nameController, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'الاسم', prefixIcon: Icon(Icons.person_outline), border: OutlineInputBorder())),
+            const SizedBox(height: 14),
+            TextField(controller: userController, maxLength: 4, textDirection: TextDirection.ltr, decoration: const InputDecoration(labelText: 'اليوزر (4 رموز)', prefixIcon: Icon(Icons.alternate_email), border: OutlineInputBorder())),
+            if (error.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(error, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center)),
+            SizedBox(width: double.infinity, child: FilledButton(onPressed: login, child: const Text('دخول وبدء البحث'))),
+            const SizedBox(height: 12),
+            const Text('هذا تسجيل محلي للاختبار فقط. حجز اليوزر عالمياً ومنع تكراره يحتاج خادماً واتصال إنترنت.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.black54)),
+          ]),
+        ),
+      ),
+    ),
+  );
+}
+
+class NearbyChatPage extends StatefulWidget {
+  final String name, user;
+  final SharedPreferences prefs;
+  const NearbyChatPage({super.key, required this.name, required this.user, required this.prefs});
+  @override
+  State<NearbyChatPage> createState() => _NearbyChatPageState();
+}
+
+class _NearbyChatPageState extends State<NearbyChatPage> {
+  final searchController = TextEditingController();
+  final messageController = TextEditingController();
   NearbyService? nearby;
   StreamSubscription? stateSubscription;
   StreamSubscription? dataSubscription;
-
   List<Device> devices = [];
-  final Map<String, List<String>> receivedMessages = {};
-  String status = 'اكتب اسم هذا الهاتف ثم ابدأ البحث';
-  bool starting = false;
-  bool started = false;
+  final Map<String, List<String>> chatLines = {};
+  String status = 'اضغط بدء البحث حتى تظهر الأجهزة القريبة';
+  bool starting = false, started = false;
+
+  List<Device> get filteredDevices {
+    final q = searchController.text.trim().toLowerCase();
+    final others = devices.where((d) => d.deviceName != '${widget.name} (@${widget.user})').toList();
+    if (q.isEmpty) return others;
+    return others.where((d) => d.deviceName.toLowerCase().contains(q)).toList();
+  }
 
   @override
   void dispose() {
@@ -53,88 +128,58 @@ class _ConnectionPageState extends State<ConnectionPage> {
     dataSubscription?.cancel();
     nearby?.stopBrowsingForPeers();
     nearby?.stopAdvertisingPeer();
-    nameController.dispose();
+    searchController.dispose();
     messageController.dispose();
     super.dispose();
   }
 
   Future<void> startNearby() async {
-    final deviceName = nameController.text.trim();
-    if (deviceName.isEmpty || starting || started) return;
-
-    setState(() {
-      starting = true;
-      status = 'جاري تشغيل الاتصال القريب...';
-    });
-
+    if (starting || started) return;
+    setState(() { starting = true; status = 'جاري تشغيل الاتصال القريب...'; });
     try {
       final service = NearbyService();
       nearby = service;
-
-      stateSubscription = service.stateChangedSubscription(
-        callback: (List<Device> list) {
-          if (!mounted) return;
-          setState(() {
-            devices = List<Device>.from(list);
-            status = devices.isEmpty
-                ? 'يبحث عن أجهزة قريبة...'
-                : 'تم العثور على ${devices.length} جهاز';
-          });
-        },
-      );
-
-      dataSubscription = service.dataReceivedSubscription(
-        callback: (dynamic data) {
-          if (!mounted) return;
-          final items = data is List ? data : [data];
-          for (final item in items) {
-            try {
-              final Message message = item is Message
-                  ? item
-                  : Message.fromJson(item);
-              final sender = message.deviceId;
-              final text = message.message;
-              setState(() {
-                receivedMessages.putIfAbsent(sender, () => []);
-                receivedMessages[sender]!.add('وصلت رسالة: $text');
-              });
-            } catch (_) {
-              setState(() {
-                receivedMessages.putIfAbsent('unknown', () => []);
-                receivedMessages['unknown']!.add('وصلت بيانات من جهاز قريب');
-              });
-            }
+      stateSubscription = service.stateChangedSubscription(callback: (List<Device> list) {
+        if (!mounted) return;
+        setState(() {
+          devices = List<Device>.from(list);
+          status = devices.isEmpty ? 'يبحث عن أجهزة قريبة...' : 'تم العثور على ${devices.length} جهاز';
+        });
+      });
+      dataSubscription = service.dataReceivedSubscription(callback: (dynamic data) {
+        if (!mounted) return;
+        final items = data is List ? data : [data];
+        for (final item in items) {
+          try {
+            final Message message = item is Message ? item : Message.fromJson(item);
+            setState(() {
+              chatLines.putIfAbsent(message.deviceId, () => []);
+              chatLines[message.deviceId]!.add('وصلت: ${message.message}');
+            });
+          } catch (_) {
+            setState(() {
+              chatLines.putIfAbsent('unknown', () => []);
+              chatLines['unknown']!.add('وصلتنا بيانات من جهاز قريب');
+            });
           }
-        },
-      );
-
+        }
+      });
       await service.init(
         serviceType: 'qareebchat',
-        deviceName: deviceName,
+        deviceName: '${widget.name} (@${widget.user})',
         strategy: Strategy.P2P_CLUSTER,
         callback: (isRunning) async {
-          if (isRunning) {
-            await service.stopAdvertisingPeer();
-            await service.stopBrowsingForPeers();
-            await Future.delayed(const Duration(milliseconds: 300));
-            await service.startAdvertisingPeer(deviceName: deviceName);
-            await service.startBrowsingForPeers();
-            if (mounted) {
-              setState(() {
-                started = true;
-                starting = false;
-                status = 'البحث شغال. افتح التطبيق على الهاتف الثاني.';
-              });
-            }
-          }
+          if (!isRunning) return;
+          await service.stopAdvertisingPeer();
+          await service.stopBrowsingForPeers();
+          await Future.delayed(const Duration(milliseconds: 300));
+          await service.startAdvertisingPeer(deviceName: '${widget.name} (@${widget.user})');
+          await service.startBrowsingForPeers();
+          if (mounted) setState(() { started = true; starting = false; status = 'البحث شغال. افتح QAREEB على الهاتف الثاني.'; });
         },
       );
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        starting = false;
-        status = 'تعذر تشغيل الاتصال: $e';
-      });
+      if (mounted) setState(() { starting = false; status = 'تعذر تشغيل الاتصال: $e'; });
     }
   }
 
@@ -144,18 +189,15 @@ class _ConnectionPageState extends State<ConnectionPage> {
     await service.stopBrowsingForPeers();
     await Future.delayed(const Duration(milliseconds: 300));
     await service.startBrowsingForPeers();
-    if (mounted) setState(() => status = 'تم تحديث البحث عن الأجهزة');
+    if (mounted) setState(() => status = 'تم تحديث البحث');
   }
 
   Future<void> connect(Device device) async {
     final service = nearby;
     if (service == null) return;
     if (device.state == SessionState.notConnected) {
-      await service.invitePeer(
-        deviceID: device.deviceId,
-        deviceName: device.deviceName,
-      );
-      if (mounted) setState(() => status = 'تم إرسال طلب الاتصال إلى ${device.deviceName}');
+      await service.invitePeer(deviceID: device.deviceId, deviceName: device.deviceName);
+      if (mounted) setState(() => status = 'أرسلنا طلب اتصال إلى ${device.deviceName}');
     } else if (device.state == SessionState.connected) {
       await service.disconnectPeer(deviceID: device.deviceId);
     }
@@ -167,129 +209,85 @@ class _ConnectionPageState extends State<ConnectionPage> {
     await nearby?.sendMessage(device.deviceId, text);
     if (!mounted) return;
     setState(() {
-      receivedMessages.putIfAbsent(device.deviceId, () => []);
-      receivedMessages[device.deviceId]!.add('أرسلت: $text');
+      chatLines.putIfAbsent(device.deviceId, () => []);
+      chatLines[device.deviceId]!.add('أنت: $text');
       messageController.clear();
     });
   }
 
   String stateLabel(SessionState state) {
     switch (state) {
-      case SessionState.notConnected:
-        return 'غير متصل';
-      case SessionState.connecting:
-        return 'جاري الاتصال';
-      case SessionState.connected:
-        return 'متصل';
+      case SessionState.notConnected: return 'غير متصل';
+      case SessionState.connecting: return 'جاري الاتصال';
+      case SessionState.connected: return 'متصل';
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final visible = filteredDevices;
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        appBar: AppBar(
-          backgroundColor: purple,
-          foregroundColor: Colors.white,
-          title: const Text('QAREEB - اختبار الاتصال'),
-          centerTitle: true,
-        ),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            const Text(
-              'اختبار اكتشاف وربط هاتفين',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            const Text('اكتب اسماً مختلفاً لكل هاتف، مثلاً: هاتف حسين / هاتف صديقي.'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: nameController,
-              enabled: !started && !starting,
-              decoration: const InputDecoration(
-                labelText: 'اسم هذا الهاتف',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: starting || started ? null : startNearby,
-              icon: const Icon(Icons.radar),
-              label: Text(starting ? 'جاري التشغيل...' : 'ابدأ البحث والظهور'),
-            ),
-            const SizedBox(height: 12),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(status),
-              ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text('الأجهزة القريبة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                IconButton(
-                  onPressed: started ? refreshSearch : null,
-                  icon: const Icon(Icons.refresh, color: purple),
-                ),
-              ],
-            ),
-            if (devices.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(20),
-                child: Center(child: Text('ماكو أجهزة ظاهرة حالياً')),
-              ),
-            ...devices.map((device) {
-              final connected = device.state == SessionState.connected;
-              return Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(device.deviceName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      Text(stateLabel(device.state)),
-                      const SizedBox(height: 8),
-                      FilledButton(
-                        onPressed: () => connect(device),
-                        child: Text(connected ? 'قطع الاتصال' : 'اتصال'),
-                      ),
-                      if (connected) ...[
-                        TextField(
-                          controller: messageController,
-                          decoration: const InputDecoration(
-                            labelText: 'اكتب رسالة نصية',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        OutlinedButton.icon(
-                          onPressed: () => send(device),
-                          icon: const Icon(Icons.send),
-                          label: const Text('إرسال'),
-                        ),
-                      ],
-                      if (receivedMessages[device.deviceId]?.isNotEmpty ?? false)
-                        ...receivedMessages[device.deviceId]!.map(
-                          (m) => Padding(
-                            padding: const EdgeInsets.only(top: 5),
-                            child: Text(m),
-                          ),
-                        ),
+        appBar: AppBar(title: const Text('QAREEB'), actions: [
+          IconButton(tooltip: 'تسجيل الخروج', onPressed: () async {
+            await widget.prefs.remove('qareeb_name');
+            await widget.prefs.remove('qareeb_user');
+            if (!mounted) return;
+            Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => LoginPage(prefs: widget.prefs)), (_) => false);
+          }, icon: const Icon(Icons.logout)),
+        ]),
+        body: Column(children: [
+          Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 8), child: Card(child: ListTile(
+            leading: const CircleAvatar(backgroundColor: Color(0xFFE9DFFF), child: Icon(Icons.person, color: purple)),
+            title: Text(widget.name),
+            subtitle: Text('@${widget.user}', textDirection: TextDirection.ltr),
+            trailing: const Icon(Icons.verified_user_outlined, color: purple),
+          ))),
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: TextField(
+            controller: searchController,
+            onChanged: (_) => setState(() {}),
+            textDirection: TextDirection.ltr,
+            decoration: const InputDecoration(hintText: 'ابحث باليوزر أو اسم الحساب', prefixIcon: Icon(Icons.search), border: OutlineInputBorder()),
+          )),
+          Padding(padding: const EdgeInsets.all(12), child: Row(children: [
+            Expanded(child: Text(status)),
+            IconButton(onPressed: started ? refreshSearch : null, icon: const Icon(Icons.refresh, color: purple)),
+          ])),
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: SizedBox(width: double.infinity, child: FilledButton.icon(
+            onPressed: starting || started ? null : startNearby,
+            icon: const Icon(Icons.radar),
+            label: Text(starting ? 'جاري التشغيل...' : 'بدء البحث عن القريبين'),
+          ))),
+          const SizedBox(height: 8),
+          Expanded(child: visible.isEmpty
+            ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('ماكو حسابات قريبة ظاهرة حالياً.\nشغّل البحث على الهاتفين وتأكد من الصلاحيات.', textAlign: TextAlign.center)))
+            : ListView.builder(itemCount: visible.length, itemBuilder: (_, index) {
+                final device = visible[index];
+                final connected = device.state == SessionState.connected;
+                final lines = chatLines[device.deviceId] ?? [];
+                return Card(margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5), child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    ListTile(contentPadding: EdgeInsets.zero,
+                      leading: const CircleAvatar(backgroundColor: Color(0xFFE9DFFF), child: Icon(Icons.person, color: purple)),
+                      title: Text(device.deviceName),
+                      subtitle: Text(stateLabel(device.state)),
+                      trailing: FilledButton(onPressed: () => connect(device), child: Text(connected ? 'قطع الاتصال' : 'اتصال')),
+                    ),
+                    if (connected) ...[
+                      const Divider(),
+                      ...lines.map((line) => Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text(line))),
+                      Row(children: [
+                        Expanded(child: TextField(controller: messageController, decoration: const InputDecoration(hintText: 'اكتب رسالة...', border: OutlineInputBorder()))),
+                        IconButton(onPressed: () => send(device), icon: const Icon(Icons.send, color: purple)),
+                      ]),
                     ],
-                  ),
-                ),
-              );
-            }),
-            const SizedBox(height: 16),
-            const Text(
-              'ملاحظة: هذا إصدار اختبار للاتصال فقط، وليس واجهة QAREEB النهائية. يحتاج الهاتفان إلى تثبيت هذا الإصدار التجريبي نفسه ومنح أذونات الأجهزة القريبة والبلوتوث والموقع عند طلبها.',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
-            ),
-          ],
-        ),
+                  ]),
+                ));
+              })),
+          const Padding(padding: EdgeInsets.all(10), child: Text('نسخة اختبار: اليوزر محفوظ على هذا الهاتف فقط. البحث يتم بين الأجهزة القريبة المكتشفة.', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.black54))),
+        ]),
       ),
     );
   }
