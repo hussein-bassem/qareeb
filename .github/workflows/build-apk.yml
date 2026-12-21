@@ -7,15 +7,18 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,298 +31,129 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Create Android project
-        run: |
-          flutter create --platforms=android --org com.qareeb.app --project-name qareeb build_project
-          cp pubspec.yaml build_project/
-          cp -R lib build_project/
+      - name: Check Flutter
+        run: flutter doctor -v
 
-      - name: Install Android SDK
-        run: |
-          SDKMANAGER="$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n 1)"
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager not found"
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;26.1.10909125"
-
-      - name: Get Flutter dependencies
-        working-directory: build_project
+      - name: Get dependencies
         run: flutter pub get
 
-      - name: Configure Android app
+      - name: Generate Android project
+        run: |
+          flutter create --platforms=android build_project
+          cp -r lib build_project/
+          cp pubspec.yaml build_project/
+          if [ -f pubspec.lock ]; then
+            cp pubspec.lock build_project/
+          fi
+
+      - name: Configure Android build
         working-directory: build_project
+        shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          p = Path("android/app/build.gradle")
-          s = p.read_text()
+          app = Path("android/app/build.gradle")
+          text = app.read_text()
 
-          s = re.sub(
-              r'compileSdkVersion\s+flutter\.compileSdkVersion',
+          text = re.sub(
+              r'compileSdkVersion\s+\d+',
               'compileSdkVersion 35',
-              s
+              text
           )
-
-          s = re.sub(
-              r'compileSdk\s*=\s*flutter\.compileSdkVersion',
-              'compileSdk = 35',
-              s
-          )
-
-          s = re.sub(
-              r'compileSdk\s+flutter\.compileSdkVersion',
+          text = re.sub(
+              r'compileSdk\s+\d+',
               'compileSdk 35',
-              s
+              text
           )
 
-          if not re.search(r'compileSdk(?:Version)?\s*(?:=)?\s*35', s):
-              s = re.sub(
-                  r'(android\s*\{)',
-                  r'\1\n    compileSdkVersion 35',
-                  s,
-                  count=1
+          if 'ndkVersion' in text:
+              text = re.sub(
+                  r'ndkVersion\s+["\'][^"\']+["\']',
+                  'ndkVersion "26.1.10909125"',
+                  text
               )
-
-          s = re.sub(
-              r'ndkVersion\s*=?\s*flutter\.ndkVersion',
-              'ndkVersion "26.1.10909125"',
-              s
-          )
-
-          if '26.1.10909125' not in s:
-              s = re.sub(
-                  r'(android\s*\{)',
-                  r'\1\n    ndkVersion "26.1.10909125"',
-                  s,
-                  count=1
-              )
-
-          if re.search(r'compileOptions\s*\{', s):
-              s = re.sub(
-                  r'(sourceCompatibility\s*=?\s*)[^\n]+',
-                  r'\1JavaVersion.VERSION_17',
-                  s,
-                  count=1
-              )
-
-              s = re.sub(
-                  r'(targetCompatibility\s*=?\s*)[^\n]+',
-                  r'\1JavaVersion.VERSION_17',
-                  s,
-                  count=1
-              )
-
-              if 'coreLibraryDesugaringEnabled' not in s:
-                  s = re.sub(
-                      r'(compileOptions\s*\{)',
-                      r'\1\n        coreLibraryDesugaringEnabled true',
-                      s,
-                      count=1
-                  )
           else:
-              s = re.sub(
-                  r'(android\s*\{)',
-                  r'\1\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n        coreLibraryDesugaringEnabled true\n    }',
-                  s,
-                  count=1
+              text = text.replace(
+                  'android {',
+                  'android {\n    ndkVersion "26.1.10909125"',
+                  1
               )
 
-          dependency = "desugar_jdk_libs:2.1.4"
+          text = re.sub(
+              r'targetCompatibility\s+JavaVersion\.VERSION_?\d+',
+              'targetCompatibility JavaVersion.VERSION_17',
+              text
+          )
+          text = re.sub(
+              r'sourceCompatibility\s+JavaVersion\.VERSION_?\d+',
+              'sourceCompatibility JavaVersion.VERSION_17',
+              text
+          )
 
-          if dependency not in s:
-              s += """
-
-          dependencies {
-              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
-          }
-          """
-
-          if 'namespace' not in s:
-              s = re.sub(
-                  r'(android\s*\{)',
-                  r'\1\n    namespace "com.qareeb.app"',
-                  s,
-                  count=1
+          if 'coreLibraryDesugaringEnabled' not in text:
+              text = text.replace(
+                  'compileOptions {',
+                  'compileOptions {\n        coreLibraryDesugaringEnabled true',
+                  1
               )
 
-          if 'kotlinOptions' in s:
-              s = re.sub(
-                  r"jvmTarget\s*=?\s*['\"][^'\"]+['\"]",
-                  "jvmTarget = '17'",
-                  s
+          if 'coreLibraryDesugaring ' not in text:
+              text = text.replace(
+                  'dependencies {',
+                  'dependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"',
+                  1
               )
 
-          if 'coreLibraryDesugaringEnabled true' not in s:
-              raise Exception("Desugaring not enabled")
-
-          if dependency not in s:
-              raise Exception("Desugaring dependency missing")
-
-          if '26.1.10909125' not in s:
-              raise Exception("NDK version missing")
-
-          p.write_text(s)
-          print("Android app configured for Java 17")
-
-          PY
-
-      - name: Configure Gradle versions
-        working-directory: build_project
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          p = Path("android/settings.gradle")
-          s = p.read_text()
-
-          s, count = re.subn(
-              r'(id\s+["\']com\.android\.application["\']\s+version\s+)["\'][^"\']+["\']',
-              r'\g<1>"8.6.1"',
-              s,
-              count=1
+          text = re.sub(
+              r'jvmTarget\s*=\s*["\'][^"\']+["\']',
+              'jvmTarget = "17"',
+              text
           )
 
-          if count == 0:
-              raise Exception("Android Gradle plugin version not found")
+          app.write_text(text)
 
-          s, count = re.subn(
-              r'(id\s+["\']org\.jetbrains\.kotlin\.android["\']\s+version\s+)["\'][^"\']+["\']',
-              r'\g<1>"1.9.24"',
-              s,
-              count=1
-          )
+          root = Path("android/build.gradle")
+          root_text = root.read_text()
 
-          if count == 0:
-              raise Exception("Kotlin plugin version not found")
-
-          p.write_text(s)
-
-          p = Path("android/gradle/wrapper/gradle-wrapper.properties")
-          s = p.read_text()
-
-          s = re.sub(
-              r'gradle-[0-9.]+-(all|bin)\.zip',
-              'gradle-8.7-all.zip',
-              s
-          )
-
-          p.write_text(s)
-          print("Gradle versions configured")
-          PY
-
-      - name: Configure all Android plugins
-        working-directory: build_project
-        run: |
-          cat >> android/build.gradle <<'EOF'
+          root_text += '''
 
           subprojects { project ->
-
               project.plugins.withId("com.android.library") {
-                  def androidExtension =
-                      project.extensions.findByName("android")
-
-                  if (androidExtension != null) {
-
-                      androidExtension.compileOptions.sourceCompatibility =
-                          JavaVersion.VERSION_17
-
-                      androidExtension.compileOptions.targetCompatibility =
-                          JavaVersion.VERSION_17
-
-                      if (!androidExtension.namespace) {
-                          def pluginNamespace = project.group?.toString()
-
-                          if (pluginNamespace == null ||
-                              pluginNamespace == "unspecified") {
-                              pluginNamespace = "com.qareeb.plugins." +
-                                  project.name.replaceAll("[^A-Za-z0-9]", "")
-                          }
-
-                          androidExtension.namespace = pluginNamespace
-
-                          println("Added namespace to " +
-                              project.name + ": " + pluginNamespace)
-                      }
-
-                      println("Java 17 configured for " + project.name)
+                  def androidExt = project.extensions.findByName("android")
+                  if (androidExt != null) {
+                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
                   }
               }
 
               project.plugins.withId("com.android.application") {
-                  def androidExtension =
-                      project.extensions.findByName("android")
-
-                  if (androidExtension != null) {
-                      androidExtension.compileOptions.sourceCompatibility =
-                          JavaVersion.VERSION_17
-
-                      androidExtension.compileOptions.targetCompatibility =
-                          JavaVersion.VERSION_17
+                  def androidExt = project.extensions.findByName("android")
+                  if (androidExt != null) {
+                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
                   }
               }
 
               project.plugins.withId("org.jetbrains.kotlin.android") {
-                  project.tasks.withType(
-                      org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-                  ).configureEach {
+                  project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+                      kotlinOptions.jvmTarget = "17"
+                  }
+              }
+
+              project.plugins.withId("kotlin-android") {
+                  project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
                       kotlinOptions.jvmTarget = "17"
                   }
               }
           }
-          EOF
+          '''
 
-          echo "All Android plugins configured for Java 17 and Kotlin 17"
-
-      - name: Configure Android permissions
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("build_project/android/app/src/main/AndroidManifest.xml")
-          s = p.read_text()
-
-          permissions = [
-              '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>',
-              '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>',
-              '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>',
-              '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>',
-              '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>',
-              '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>',
-              '<uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>',
-              '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>',
-              '<uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>'
-          ]
-
-          missing = [item for item in permissions if item not in s]
-
-          if missing:
-              marker = "<application"
-
-              if marker not in s:
-                  raise Exception("Application tag not found")
-
-              s = s.replace(
-                  marker,
-                  "\n    ".join(missing) + "\n    " + marker,
-                  1
-              )
-
-          p.write_text(s)
-          print("Android permissions configured")
+          root.write_text(root_text)
           PY
 
-      - name: Build APK
+      - name: Build release APK
         working-directory: build_project
         run: flutter build apk --release
 
@@ -328,3 +162,4 @@ jobs:
         with:
           name: qareeb-android-apk
           path: build_project/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
