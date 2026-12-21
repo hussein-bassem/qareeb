@@ -26,6 +26,7 @@ jobs:
         with:
           flutter-version: '3.22.0'
           channel: stable
+          cache: true
 
       - name: Create Android project
         run: |
@@ -33,15 +34,21 @@ jobs:
           cp pubspec.yaml build_project/
           cp -R lib build_project/
 
-      - name: Install Android SDK components
+      - name: Install Android SDK
         run: |
           SDKMANAGER="$(find "${ANDROID_HOME}" -name sdkmanager -type f | head -n 1)"
+
           if [ -z "$SDKMANAGER" ]; then
             echo "sdkmanager not found"
             exit 1
           fi
+
           yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;26.1.10909125"
+
+          "$SDKMANAGER" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;26.1.10909125"
 
       - name: Configure Android Gradle
         working-directory: build_project
@@ -58,6 +65,7 @@ jobs:
               'compileSdkVersion 35',
               s
           )
+
           s = re.sub(
               r'compileSdk\s+flutter\.compileSdkVersion',
               'compileSdk 35',
@@ -102,20 +110,21 @@ jobs:
                       count=1
                   )
 
-          dependency = """
+          dependency = "desugar_jdk_libs:2.1.4"
+
+          if dependency not in s:
+              s += """
+          
           dependencies {
               coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
           }
           """
 
-          if 'desugar_jdk_libs:2.1.4' not in s:
-              s += '\n' + dependency
-
-          if 'desugar_jdk_libs:2.1.4' not in s:
-              raise Exception("Desugaring dependency missing")
-
           if 'coreLibraryDesugaringEnabled true' not in s:
-              raise Exception("Desugaring not enabled")
+              raise Exception("Desugaring option missing")
+
+          if dependency not in s:
+              raise Exception("Desugaring dependency missing")
 
           if 'ndkVersion "26.1.10909125"' not in s:
               raise Exception("NDK version missing")
@@ -138,7 +147,13 @@ jobs:
           s = p.read_text()
 
           pattern = r'(id\s+["\']com\.android\.application["\']\s+version\s+)["\'][^"\']+["\']'
-          s, count = re.subn(pattern, r'\g<1>"8.6.1"', s, count=1)
+
+          s, count = re.subn(
+              pattern,
+              r'\g<1>"8.6.1"',
+              s,
+              count=1
+          )
 
           if count == 0:
               raise Exception("Android Gradle plugin version not found")
@@ -147,13 +162,53 @@ jobs:
 
           p = Path("android/gradle/wrapper/gradle-wrapper.properties")
           s = p.read_text()
+
           s = re.sub(
               r'gradle-[0-9.]+-(all|bin)\.zip',
               'gradle-8.7-all.zip',
               s
           )
+
           p.write_text(s)
+          print("Gradle versions configured")
           PY
+
+      - name: Configure Android permissions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("build_project/android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+
+          permissions = [
+              '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>',
+              '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>',
+              '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>',
+              '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>',
+              '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>',
+              '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>',
+              '<uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>',
+              '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>',
+              '<uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>'
+          ]
+
+          missing = [x for x in permissions if x not in s]
+
+          if missing:
+              s = s.replace(
+                  '<application',
+                  '\n    '.join(missing) + '\n    <application',
+                  1
+              )
+
+          p.write_text(s)
+          print("Android permissions configured")
+          PY
+
+      - name: Get dependencies
+        working-directory: build_project
+        run: flutter pub get
 
       - name: Configure nearby plugin namespace
         run: |
@@ -161,51 +216,46 @@ jobs:
 
           if [ -z "$PLUGIN_GRADLE" ]; then
             echo "Nearby plugin Gradle file not found"
+            find "$HOME/.pub-cache" -path "*flutter_nearby_connections_plus*" -type f | head -n 30
             exit 1
           fi
 
-          cat > "$PLUGIN_GRADLE" <<'EOF'
-          group 'com.nankai.flutter_nearby_connections'
-          version '1.0-SNAPSHOT'
+          echo "Found plugin: $PLUGIN_GRADLE"
 
-          apply plugin: 'com.android.library'
-          apply plugin: 'kotlin-android'
+          python3 - "$PLUGIN_GRADLE" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
 
-          android {
-              namespace 'com.nankai.flutter_nearby_connections'
-              compileSdkVersion 35
+          p = Path(sys.argv[1])
+          s = p.read_text()
 
-              sourceSets {
-                  main.java.srcDirs += 'src/main/kotlin'
-              }
+          if not re.search(r'namespace\s+[\'"]', s):
+              manifest = p.parent / "src/main/AndroidManifest.xml"
+              package = None
 
-              defaultConfig {
-                  minSdkVersion 21
-                  targetSdkVersion 35
-              }
+              if manifest.exists():
+                  content = manifest.read_text()
+                  match = re.search(r'package=["\']([^"\']+)["\']', content)
+                  if match:
+                      package = match.group(1)
 
-              lintOptions {
-                  disable 'InvalidPackage'
-              }
-          }
+              if not package:
+                  package = "com.nankai.flutter_nearby_connections"
 
-          repositories {
-              google()
-              mavenCentral()
-          }
+              if not re.search(r'android\s*\{', s):
+                  raise Exception("Plugin Android block not found")
 
-          dependencies {
-              api 'com.google.android.gms:play-services-nearby:18.5.0'
-              implementation 'com.google.code.gson:gson:2.10.1'
-              implementation 'com.google.android.gms:play-services-location:17.1.0'
-              implementation 'androidx.core:core-ktx:1.9.0'
-              implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.7.10'
-          }
-          EOF
+              s = re.sub(
+                  r'(android\s*\{)',
+                  r'\1\n    namespace "' + package + '"',
+                  s,
+                  count=1
+              )
 
-      - name: Get dependencies
-        working-directory: build_project
-        run: flutter pub get
+          p.write_text(s)
+          print("Nearby plugin namespace configured")
+          PY
 
       - name: Build APK
         working-directory: build_project
