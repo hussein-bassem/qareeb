@@ -39,20 +39,15 @@ jobs:
           mkdir -p build_project/lib
           cp -r lib/. build_project/lib/
 
-      - name: Repair Android SDK 35
+      - name: Install Android SDK components
         run: |
           SDKMANAGER="$(find "${ANDROID_HOME}" -name sdkmanager -type f | head -n 1)"
-
           if [ -z "$SDKMANAGER" ]; then
             echo "SDK Manager not found"
             exit 1
           fi
-
-          echo "SDK Manager: $SDKMANAGER"
-
           yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" --uninstall "platforms;android-35" || true
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "ndk;26.1.10909125"
 
       - name: Configure Android build
         working-directory: build_project
@@ -73,6 +68,7 @@ jobs:
 
           app = Path("android/app/build.gradle")
           s = app.read_text()
+
           s = re.sub(
               r'compileSdkVersion\s+flutter\.compileSdkVersion',
               'compileSdkVersion 35',
@@ -83,6 +79,29 @@ jobs:
               'compileSdk 35',
               s
           )
+
+          s = re.sub(
+              r'ndkVersion\s+flutter\.ndkVersion',
+              'ndkVersion "26.1.10909125"',
+              s
+          )
+
+          if 'coreLibraryDesugaringEnabled' not in s:
+              s = re.sub(
+                  r'compileOptions\s*\{',
+                  'compileOptions {\n        coreLibraryDesugaringEnabled true',
+                  s,
+                  count=1
+              )
+
+          if 'coreLibraryDesugaring ' not in s:
+              s = re.sub(
+                  r'dependencies\s*\{',
+                  "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'",
+                  s,
+                  count=1
+              )
+
           app.write_text(s)
 
           wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
@@ -94,7 +113,7 @@ jobs:
           )
           wrapper.write_text(s)
 
-          print("Android configuration updated")
+          print("Android SDK, NDK and desugaring configured")
           PY
 
       - name: Configure Android permissions
@@ -177,7 +196,7 @@ jobs:
               raise SystemExit("Nearby plugin Gradle file was not found")
 
           p.write_text(content)
-          print("Nearby plugin configured with namespace")
+          print("Nearby plugin configured")
           PY
 
       - name: Build APK
