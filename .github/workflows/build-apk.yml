@@ -308,6 +308,10 @@ jobs:
         working-directory: build_project
         run: flutter pub get
 
+      - name: Get SHA fingerprints
+        working-directory: build_project/android
+        run: ./gradlew signingReport
+
       - name: Build release APK
         working-directory: build_project
         run: flutter build apk --release
