@@ -32,7 +32,9 @@ jobs:
       - name: Copy source
         run: |
           cp pubspec.yaml build_project/pubspec.yaml
-          cp -r lib build_project/lib
+          rm -rf build_project/lib
+          mkdir -p build_project/lib
+          cp -r lib/. build_project/lib/
 
       - name: Configure Android permissions
         run: |
