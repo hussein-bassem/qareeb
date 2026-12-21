@@ -141,10 +141,9 @@ jobs:
           apply plugin: 'com.android.library'
           apply plugin: 'kotlin-android'
 
-                    android {
+          android {
               namespace 'com.nankai.flutter_nearby_connections'
               compileSdkVersion 35
-        
 
               sourceSets {
                   main.java.srcDirs += 'src/main/kotlin'
@@ -178,7 +177,7 @@ jobs:
               raise SystemExit("Nearby plugin Gradle file was not found")
 
           p.write_text(content)
-          print("Nearby plugin configured")
+          print("Nearby plugin configured with namespace")
           PY
 
       - name: Build APK
