@@ -38,7 +38,7 @@ jobs:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
 
           test -d "$ANDROID_HOME/platforms/android-35" || {
             echo "Android SDK platform 35 is missing."
@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: |
           test -f google-services.json || {
-            echo "google-services.json is missing from repository root."
+            echo "google-services.json is missing."
             exit 1
           }
 
@@ -122,11 +122,13 @@ jobs:
 
           wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
           s = wrapper.read_text()
+
           s = re.sub(
               r'(?m)^distributionUrl=.*$',
               'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip',
               s
           )
+
           wrapper.write_text(s)
 
           app = Path("android/app/build.gradle")
@@ -139,54 +141,75 @@ jobs:
                   1
               )
 
-          s = re.sub(
-              r'(?m)^\s*compileSdkVersion\s+.*$',
-              '    compileSdkVersion 35',
-              s,
-              count=1
-          )
+          def replace_android_value(source, key, value):
+              pattern = rf'(?m)^(\s*){key}\s*(?:=\s*)?.*$'
+              if re.search(pattern, source):
+                  return re.sub(
+                      pattern,
+                      lambda m: m.group(1) + value,
+                      source,
+                      count=1
+                  )
+              return None
 
-          s = re.sub(
-              r'(?m)^\s*compileSdk\s+.*$',
-              '    compileSdk 35',
+          s = replace_android_value(s, 'compileSdkVersion', 'compileSdkVersion 35') or s
+          s = replace_android_value(s, 'compileSdk', 'compileSdk = 35') or s
+          s = replace_android_value(s, 'namespace', 'namespace = "com.qareeb.app"') or s
+          s = replace_android_value(s, 'applicationId', 'applicationId = "com.qareeb.app"') or s
+          s = replace_android_value(
               s,
-              count=1
-          )
-
-          s = re.sub(
-              r'(?m)^\s*ndkVersion\s+.*$',
-              f'    ndkVersion "{os.environ["QAREEB_NDK_VERSION"]}"',
-              s,
-              count=1
-          )
+              'ndkVersion',
+              f'ndkVersion = "{os.environ["QAREEB_NDK_VERSION"]}"'
+          ) or s
 
           if not re.search(r'(?m)^\s*ndkVersion\s+', s):
               s = s.replace(
                   'android {',
-                  f'android {{\n    ndkVersion "{os.environ["QAREEB_NDK_VERSION"]}"',
+                  f'android {{\n    ndkVersion = "{os.environ["QAREEB_NDK_VERSION"]}"',
                   1
               )
-
-          s = re.sub(
-              r'(?m)^\s*namespace\s+.*$',
-              '    namespace "com.qareeb.app"',
-              s,
-              count=1
-          )
 
           if not re.search(r'(?m)^\s*namespace\s+', s):
               s = s.replace(
                   'android {',
-                  'android {\n    namespace "com.qareeb.app"',
+                  'android {\n    namespace = "com.qareeb.app"',
                   1
               )
 
-          s = re.sub(
-              r'(?m)^\s*applicationId\s+.*$',
-              '        applicationId "com.qareeb.app"',
-              s,
-              count=1
-          )
+          if not re.search(r'(?m)^\s*applicationId\s+', s):
+              s = s.replace(
+                  'defaultConfig {',
+                  'defaultConfig {\n        applicationId = "com.qareeb.app"',
+                  1
+              )
+
+          # Firebase Authentication requires Android minSdk 23.
+          min_pattern = r'(?m)^(\s*)minSdk(?:Version)?\s*(?:=\s*)?.*$'
+
+          if re.search(min_pattern, s):
+              s = re.sub(
+                  min_pattern,
+                  lambda m: m.group(1) + 'minSdk = 23',
+                  s,
+                  count=1
+              )
+          else:
+              default_config = re.search(
+                  r'(?m)^(\s*)defaultConfig\s*\{',
+                  s
+              )
+
+              if not default_config:
+                  raise Exception("defaultConfig block not found")
+
+              indent = default_config.group(1) + "    "
+              s = (
+                  s[:default_config.end()]
+                  + "\n"
+                  + indent
+                  + "minSdk = 23"
+                  + s[default_config.end():]
+              )
 
           if 'compileOptions {' not in s:
               s = s.replace(
@@ -275,7 +298,10 @@ jobs:
           '''
 
           root.write_text(s)
-          print("QAREEB Firebase and Gradle configuration completed.")
+
+          print("QAREEB Firebase, SDK 23 and Gradle configuration completed.")
+          print("Application ID: com.qareeb.app")
+          print("Minimum Android SDK: 23")
           PY
 
       - name: Get dependencies
