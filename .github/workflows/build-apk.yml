@@ -24,14 +24,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platforms;android-35
-            build-tools;35.0.0
-            ndk;26.1.10909125
-
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -39,13 +31,54 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate Android project
+      - name: Verify preinstalled Android SDK
+        shell: bash
         run: |
-          flutter create --platforms=android --org com.qareeb.app --project-name qareeb build_project
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+          echo "Checking Android SDK..."
+          test -d "$ANDROID_HOME/platforms/android-35" || {
+            echo "Android SDK platform 35 is missing."
+            ls -la "$ANDROID_HOME/platforms" || true
+            exit 1
+          }
+
+          echo "Checking installed NDK..."
+          if [ ! -d "$ANDROID_HOME/ndk" ]; then
+            echo "No NDK directory found."
+            exit 1
+          fi
+
+          NDK_VERSION=$(find "$ANDROID_HOME/ndk" \
+            -mindepth 1 -maxdepth 1 -type d \
+            -printf '%f\n' | sort -V | tail -n 1)
+
+          if [ -z "$NDK_VERSION" ]; then
+            echo "No installed NDK version found."
+            exit 1
+          fi
+
+          echo "QAREEB_NDK_VERSION=$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_VERSION"
+
+      - name: Generate Android project
+        shell: bash
+        run: |
+          flutter create --platforms=android \
+            --org com.qareeb.app \
+            --project-name qareeb \
+            build_project
+
           cp pubspec.yaml build_project/pubspec.yaml
+
           rm -rf build_project/lib
           mkdir -p build_project/lib
           cp -r lib/. build_project/lib/
+
           if [ -f pubspec.lock ]; then
             cp pubspec.lock build_project/pubspec.lock
           fi
@@ -56,9 +89,9 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import os
           import re
 
-          # Update Android Gradle Plugin and Kotlin versions
           settings = Path("android/settings.gradle")
           s = settings.read_text()
 
@@ -76,17 +109,15 @@ jobs:
 
           settings.write_text(s)
 
-          # Gradle wrapper
           wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
           s = wrapper.read_text()
           s = re.sub(
-              r'distributionUrl=.*',
+              r'(?m)^distributionUrl=.*$',
               'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip',
               s
           )
           wrapper.write_text(s)
 
-          # App Gradle configuration
           app = Path("android/app/build.gradle")
           s = app.read_text()
 
@@ -104,9 +135,11 @@ jobs:
               count=1
           )
 
+          ndk = os.environ["QAREEB_NDK_VERSION"]
+
           s = re.sub(
               r'(?m)^\s*ndkVersion\s+.*$',
-              '    ndkVersion "26.1.10909125"',
+              f'    ndkVersion "{ndk}"',
               s,
               count=1
           )
@@ -114,7 +147,7 @@ jobs:
           if not re.search(r'(?m)^\s*ndkVersion\s+', s):
               s = s.replace(
                   'android {',
-                  'android {\n    ndkVersion "26.1.10909125"',
+                  f'android {{\n    ndkVersion "{ndk}"',
                   1
               )
 
@@ -164,7 +197,6 @@ jobs:
 
           app.write_text(s)
 
-          # Plugin namespaces and Kotlin JVM target
           root = Path("android/build.gradle")
           s = root.read_text()
 
@@ -207,7 +239,7 @@ jobs:
 
           root.write_text(s)
 
-          print("QAREEB Android Gradle configuration completed.")
+          print("QAREEB Gradle configuration completed.")
           PY
 
       - name: Get dependencies
