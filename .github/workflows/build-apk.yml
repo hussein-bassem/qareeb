@@ -103,21 +103,32 @@ jobs:
                   count=1
               )
 
-          if 'coreLibraryDesugaringEnabled true' not in s:
-              if re.search(r'compileOptions\s*\{', s):
-                  s = re.sub(
-                      r'(compileOptions\s*\{)',
-                      r'\1\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n        coreLibraryDesugaringEnabled true',
-                      s,
-                      count=1
-                  )
-              else:
-                  s = re.sub(
-                      r'(android\s*\{)',
-                      r'\1\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n        coreLibraryDesugaringEnabled true\n    }',
-                      s,
-                      count=1
-                  )
+          if re.search(r'compileOptions\s*\{', s):
+              s = re.sub(
+                  r'(sourceCompatibility\s+)[^\n]+',
+                  r'\1JavaVersion.VERSION_17',
+                  s,
+                  count=1
+              )
+              s = re.sub(
+                  r'(targetCompatibility\s+)[^\n]+',
+                  r'\1JavaVersion.VERSION_17',
+                  s,
+                  count=1
+              )
+              s = re.sub(
+                  r'(compileOptions\s*\{)',
+                  r'\1\n        coreLibraryDesugaringEnabled true',
+                  s,
+                  count=1
+              )
+          else:
+              s = re.sub(
+                  r'(android\s*\{)',
+                  r'\1\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n        coreLibraryDesugaringEnabled true\n    }',
+                  s,
+                  count=1
+              )
 
           dependency = "desugar_jdk_libs:2.1.4"
 
@@ -137,6 +148,20 @@ jobs:
                   count=1
               )
 
+          if 'kotlinOptions' in s:
+              s = re.sub(
+                  r"jvmTarget\s*=?\s*['\"][^'\"]+['\"]",
+                  "jvmTarget = '17'",
+                  s
+              )
+          else:
+              s += """
+
+          kotlinOptions {
+              jvmTarget = '17'
+          }
+          """
+
           if 'coreLibraryDesugaringEnabled true' not in s:
               raise Exception("Desugaring not enabled")
 
@@ -147,7 +172,7 @@ jobs:
               raise Exception("NDK version missing")
 
           p.write_text(s)
-          print("Android app configured")
+          print("Android app configured for Java 17 and Kotlin 17")
           PY
 
       - name: Configure Gradle versions
@@ -192,51 +217,104 @@ jobs:
           print("Gradle versions configured")
           PY
 
-      - name: Configure Android plugin namespaces and JVM
+      - name: Fix nearby plugin Java compatibility
+        working-directory: build_project
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+          from urllib.parse import urlparse, unquote
+
+          config = Path(".dart_tool/package_config.json")
+          data = json.loads(config.read_text())
+
+          package = next(
+              (item for item in data["packages"]
+               if item["name"] == "flutter_nearby_connections_plus"),
+              None
+          )
+
+          if package is None:
+              raise Exception("Nearby plugin not found")
+
+          parsed = urlparse(package["rootUri"])
+
+          if parsed.scheme == "file":
+              root = Path(unquote(parsed.path))
+          else:
+              root = (config.parent / unquote(package["rootUri"])).resolve()
+
+          gradle = root / "android" / "build.gradle"
+
+          if not gradle.exists():
+              raise Exception("Nearby plugin build.gradle not found: " + str(gradle))
+
+          s = gradle.read_text()
+
+          if re.search(r'compileOptions\s*\{', s):
+              s = re.sub(
+                  r'sourceCompatibility\s+[^ \n]+',
+                  'sourceCompatibility JavaVersion.VERSION_17',
+                  s,
+                  count=1
+              )
+              s = re.sub(
+                  r'targetCompatibility\s+[^ \n]+',
+                  'targetCompatibility JavaVersion.VERSION_17',
+                  s,
+                  count=1
+              )
+
+              if 'sourceCompatibility' not in s:
+                  s = re.sub(
+                      r'(compileOptions\s*\{)',
+                      r'\1\n        sourceCompatibility JavaVersion.VERSION_17',
+                      s,
+                      count=1
+                  )
+
+              if 'targetCompatibility' not in s:
+                  s = re.sub(
+                      r'(compileOptions\s*\{)',
+                      r'\1\n        targetCompatibility JavaVersion.VERSION_17',
+                      s,
+                      count=1
+                  )
+          else:
+              s = re.sub(
+                  r'(android\s*\{)',
+                  r'\1\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }',
+                  s,
+                  count=1
+              )
+
+          gradle.write_text(s)
+          print("Nearby plugin Java compatibility set to 17")
+          print("Plugin file:", gradle)
+          PY
+
+      - name: Configure Android plugin namespaces
         working-directory: build_project
         run: |
           cat >> android/build.gradle <<'EOF'
 
           subprojects { project ->
-
-              def configureAndroid = {
+              project.plugins.withId("com.android.library") {
                   def androidExtension = project.extensions.findByName("android")
 
-                  if (androidExtension != null) {
-                      if (!androidExtension.namespace) {
-                          def pluginNamespace = project.group?.toString()
+                  if (androidExtension != null && !androidExtension.namespace) {
+                      def pluginNamespace = project.group?.toString()
 
-                          if (pluginNamespace == null ||
-                              pluginNamespace == "unspecified") {
-                              pluginNamespace = "com.qareeb.plugins." +
-                                  project.name.replaceAll("[^A-Za-z0-9]", "")
-                          }
-
-                          androidExtension.namespace = pluginNamespace
-                          println("Added namespace to " + project.name +
-                              ": " + pluginNamespace)
+                      if (pluginNamespace == null ||
+                          pluginNamespace == "unspecified") {
+                          pluginNamespace = "com.qareeb.plugins." +
+                              project.name.replaceAll("[^A-Za-z0-9]", "")
                       }
 
-                      androidExtension.compileOptions.sourceCompatibility =
-                          JavaVersion.VERSION_17
-
-                      androidExtension.compileOptions.targetCompatibility =
-                          JavaVersion.VERSION_17
-                  }
-              }
-
-              project.plugins.withId("com.android.library") {
-                  configureAndroid()
-              }
-
-              project.plugins.withId("com.android.application") {
-                  configureAndroid()
-              }
-
-              project.tasks.configureEach { task ->
-                  if (task.name.toLowerCase().contains("kotlin") &&
-                      task.hasProperty("kotlinOptions")) {
-                      task.kotlinOptions.jvmTarget = "17"
+                      androidExtension.namespace = pluginNamespace
+                      println("Added namespace to " + project.name +
+                          ": " + pluginNamespace)
                   }
               }
           }
