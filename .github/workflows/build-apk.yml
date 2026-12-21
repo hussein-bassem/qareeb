@@ -54,15 +54,23 @@ jobs:
           s = p.read_text()
 
           s = re.sub(
-              r'compileSdk\s+flutter\.compileSdkVersion',
-              'compileSdk 35',
-              s
-          )
-          s = re.sub(
               r'compileSdkVersion\s+flutter\.compileSdkVersion',
               'compileSdkVersion 35',
               s
           )
+          s = re.sub(
+              r'compileSdk\s+flutter\.compileSdkVersion',
+              'compileSdk 35',
+              s
+          )
+
+          if not re.search(r'compileSdk(?:Version)?\s+35', s):
+              s = re.sub(
+                  r'(android\s*\{)',
+                  r'\1\n    compileSdkVersion 35',
+                  s,
+                  count=1
+              )
 
           s = re.sub(
               r'ndkVersion\s+flutter\.ndkVersion',
@@ -70,41 +78,56 @@ jobs:
               s
           )
 
+          if 'ndkVersion "26.1.10909125"' not in s:
+              s = re.sub(
+                  r'(android\s*\{)',
+                  r'\1\n    ndkVersion "26.1.10909125"',
+                  s,
+                  count=1
+              )
+
           if 'coreLibraryDesugaringEnabled true' not in s:
-              s, count = re.subn(
-                  r'(compileOptions\s*\{)',
-                  r'\1\n        coreLibraryDesugaringEnabled true',
-                  s,
-                  count=1
-              )
-              if count == 0:
-                  raise Exception("compileOptions block not found")
+              if re.search(r'compileOptions\s*\{', s):
+                  s = re.sub(
+                      r'(compileOptions\s*\{)',
+                      r'\1\n        coreLibraryDesugaringEnabled true',
+                      s,
+                      count=1
+                  )
+              else:
+                  s = re.sub(
+                      r'(android\s*\{)',
+                      r'\1\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n        coreLibraryDesugaringEnabled true\n    }',
+                      s,
+                      count=1
+                  )
 
-          if 'coreLibraryDesugaring ' not in s:
-              s, count = re.subn(
-                  r'(dependencies\s*\{)',
-                  r'\1\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"',
-                  s,
-                  count=1
-              )
-              if count == 0:
-                  raise Exception("dependencies block not found")
+          dependency = """
+          dependencies {
+              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+          }
+          """
 
-          if 'compileSdk 35' not in s and 'compileSdkVersion 35' not in s:
-              raise Exception("compileSdk 35 was not configured")
+          if 'desugar_jdk_libs:2.1.4' not in s:
+              s += '\n' + dependency
+
+          if 'desugar_jdk_libs:2.1.4' not in s:
+              raise Exception("Desugaring dependency missing")
+
+          if 'coreLibraryDesugaringEnabled true' not in s:
+              raise Exception("Desugaring not enabled")
 
           if 'ndkVersion "26.1.10909125"' not in s:
-              raise Exception("NDK version was not configured")
+              raise Exception("NDK version missing")
 
-          if 'coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"' not in s:
-              raise Exception("Desugaring dependency is missing")
+          if not re.search(r'compileSdk(?:Version)?\s+35', s):
+              raise Exception("Compile SDK 35 missing")
 
           p.write_text(s)
           print("Android Gradle configured successfully")
-          print(s)
           PY
 
-      - name: Configure Android Gradle versions
+      - name: Configure Gradle versions
         working-directory: build_project
         run: |
           python3 - <<'PY'
@@ -113,12 +136,13 @@ jobs:
 
           p = Path("android/settings.gradle")
           s = p.read_text()
-          s = re.sub(
-              r'com.android.application.*?version\s+"[^"]+"',
-              'com.android.application" version "8.6.1"',
-              s,
-              count=1
-          )
+
+          pattern = r'(id\s+["\']com\.android\.application["\']\s+version\s+)["\'][^"\']+["\']'
+          s, count = re.subn(pattern, r'\g<1>"8.6.1"', s, count=1)
+
+          if count == 0:
+              raise Exception("Android Gradle plugin version not found")
+
           p.write_text(s)
 
           p = Path("android/gradle/wrapper/gradle-wrapper.properties")
