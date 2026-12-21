@@ -1,13 +1,12 @@
+YAML
 
 name: Build QAREEB Android APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
-
-permissions:
-  contents: read
+    branches:
+      - main
 
 jobs:
   build:
@@ -17,66 +16,52 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Flutter
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.22.0'
-          cache: true
+          channel: stable
 
-      - name: Generate project
-        run: flutter create --platforms=android,ios --org com.qareeb.app --project-name qareeb build_project
-
-      - name: Copy source
+      - name: Create Android project
         run: |
-          cp pubspec.yaml build_project/pubspec.yaml
-          rm -rf build_project/lib
-          mkdir -p build_project/lib
-          cp -r lib/. build_project/lib/
+          flutter create --platforms=android --org com.qareeb.app --project-name qareeb build_project
+          cp pubspec.yaml build_project/
+          cp -R lib build_project/
 
       - name: Install Android SDK components
         run: |
           SDKMANAGER="$(find "${ANDROID_HOME}" -name sdkmanager -type f | head -n 1)"
           if [ -z "$SDKMANAGER" ]; then
-            echo "SDK Manager not found"
+            echo "sdkmanager not found"
             exit 1
           fi
           yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "ndk;26.1.10909125"
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;26.1.10909125"
 
-      - name: Configure Android build
+      - name: Configure Android Gradle
         working-directory: build_project
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          settings = Path("android/settings.gradle")
-          if settings.exists():
-              s = settings.read_text()
-              s = re.sub(
-                  r'(id\s+["\']com\.android\.application["\']\s+version\s+)["\'][^"\']+["\']',
-                  r'\g<1>"8.6.1"',
-                  s
-              )
-              settings.write_text(s)
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
 
-          app = Path("android/app/build.gradle")
-          s = app.read_text()
-
-          s = re.sub(
-              r'compileSdkVersion\s+flutter\.compileSdkVersion',
-              'compileSdkVersion 35',
-              s
-          )
           s = re.sub(
               r'compileSdk\s+flutter\.compileSdkVersion',
               'compileSdk 35',
+              s
+          )
+          s = re.sub(
+              r'compileSdkVersion\s+flutter\.compileSdkVersion',
+              'compileSdkVersion 35',
               s
           )
 
@@ -86,75 +71,78 @@ jobs:
               s
           )
 
-          if 'coreLibraryDesugaringEnabled' not in s:
-              s = re.sub(
-                  r'compileOptions\s*\{',
-                  'compileOptions {\n        coreLibraryDesugaringEnabled true',
+          if 'coreLibraryDesugaringEnabled true' not in s:
+              s, count = re.subn(
+                  r'(compileOptions\s*\{)',
+                  r'\1\n        coreLibraryDesugaringEnabled true',
                   s,
                   count=1
               )
+              if count == 0:
+                  raise Exception("compileOptions block not found")
 
           if 'coreLibraryDesugaring ' not in s:
-              s = re.sub(
-                  r'dependencies\s*\{',
-                  "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'",
+              s, count = re.subn(
+                  r'(dependencies\s*\{)',
+                  r'\1\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"',
                   s,
                   count=1
               )
+              if count == 0:
+                  raise Exception("dependencies block not found")
 
-          app.write_text(s)
+          if 'compileSdk 35' not in s and 'compileSdkVersion 35' not in s:
+              raise Exception("compileSdk 35 was not configured")
 
-          wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
-          s = wrapper.read_text()
+          if 'ndkVersion "26.1.10909125"' not in s:
+              raise Exception("NDK version was not configured")
+
+          if 'coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"' not in s:
+              raise Exception("Desugaring dependency is missing")
+
+          p.write_text(s)
+          print("Android Gradle configured successfully")
+          print(s)
+          PY
+
+      - name: Configure Android Gradle versions
+        working-directory: build_project
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("android/settings.gradle")
+          s = p.read_text()
           s = re.sub(
-              r'gradle-[0-9.]+-(?:all|bin)\.zip',
+              r'com.android.application.*?version\s+"[^"]+"',
+              'com.android.application" version "8.6.1"',
+              s,
+              count=1
+          )
+          p.write_text(s)
+
+          p = Path("android/gradle/wrapper/gradle-wrapper.properties")
+          s = p.read_text()
+          s = re.sub(
+              r'gradle-[0-9.]+-(all|bin)\.zip',
               'gradle-8.7-all.zip',
               s
           )
-          wrapper.write_text(s)
-
-          print("Android SDK, NDK and desugaring configured")
-          PY
-
-      - name: Configure Android permissions
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("build_project/android/app/src/main/AndroidManifest.xml")
-          s = p.read_text()
-
-          permissions = '''
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
-              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
-              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
-              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>
-              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
-              <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>
-          '''
-
-          if "POST_NOTIFICATIONS" not in s:
-              s = s.replace("<application", permissions + "\n    <application", 1)
-
           p.write_text(s)
           PY
 
-      - name: Get dependencies
-        working-directory: build_project
-        run: flutter pub get
-
-      - name: Fix nearby plugin Gradle
+      - name: Configure nearby plugin namespace
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
+          PLUGIN_GRADLE="$(find "$HOME/.pub-cache/hosted/pub.dev" -path "*/flutter_nearby_connections_plus-*/android/build.gradle" -type f | head -n 1)"
 
-          p = Path.home() / ".pub-cache/hosted/pub.dev/flutter_nearby_connections_plus-1.2.2/android/build.gradle"
+          if [ -z "$PLUGIN_GRADLE" ]; then
+            echo "Nearby plugin Gradle file not found"
+            exit 1
+          fi
 
-          content = """group 'com.nankai.flutter_nearby_connections'
+          cat > "$PLUGIN_GRADLE" <<'EOF'
+          group 'com.nankai.flutter_nearby_connections'
           version '1.0-SNAPSHOT'
 
           apply plugin: 'com.android.library'
@@ -190,14 +178,11 @@ jobs:
               implementation 'androidx.core:core-ktx:1.9.0'
               implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.7.10'
           }
-          """
+          EOF
 
-          if not p.exists():
-              raise SystemExit("Nearby plugin Gradle file was not found")
-
-          p.write_text(content)
-          print("Nearby plugin configured")
-          PY
+      - name: Get dependencies
+        working-directory: build_project
+        run: flutter pub get
 
       - name: Build APK
         working-directory: build_project
