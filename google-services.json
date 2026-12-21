@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "788075319490",
+    "project_id": "qareeb-10b7a",
+    "storage_bucket": "qareeb-10b7a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:788075319490:android:6dca6c6c02d8b5426cab5b",
+        "android_client_info": {
+          "package_name": "com.qareeb.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCAZZufsRGPav14a4r2br_2aFFOskXev7k"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

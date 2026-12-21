@@ -1,5 +1,6 @@
+
 name: qareeb
-description: Offline nearby messaging starter app.
+description: QAREEB nearby messaging app.
 publish_to: 'none'
 version: 0.1.0+1
 
@@ -9,13 +10,19 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+
   cupertino_icons: ^1.0.8
+
   flutter_nearby_connections_plus: ^1.2.2
   shared_preferences: ^2.3.2
   flutter_local_notifications: ^19.5.0
   firebase_core: ^3.8.1
   firebase_auth: ^5.3.4
   cloud_firestore: ^5.5.1
+
+  firebase_core: ^3.15.0
+  firebase_auth: ^5.6.1
+  cloud_firestore: ^5.6.12
 
 dev_dependencies:
   flutter_test:
