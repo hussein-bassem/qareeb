@@ -1,7 +1,8 @@
 
 name: qareeb
-description: Offline nearby messaging starter app.
+description: QAREEB nearby and online messaging app
 publish_to: 'none'
+
 version: 0.1.2+4
 
 environment:
@@ -21,12 +22,13 @@ dependencies:
   cloud_firestore: ^5.5.1
   google_sign_in: ^6.2.2
   firebase_messaging: ^15.1.5
-  onesignal_flutter: ^5.7.3
+
+  onesignal_flutter: 5.7.3
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^4.0.0
+  flutter_lints: ^5.0.0
 
 flutter:
   uses-material-design: true
