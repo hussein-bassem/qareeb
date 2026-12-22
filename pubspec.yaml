@@ -3,7 +3,7 @@ name: qareeb
 description: QAREEB nearby and online messaging app
 publish_to: 'none'
 
-version: 0.1.2+4
+version: 0.1.3+5
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
