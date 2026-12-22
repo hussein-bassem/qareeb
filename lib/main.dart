@@ -1175,6 +1175,23 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
+  void showInfo(String title, String message) {
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: surface,
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('حسناً'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget accountPage() {
     return ListView(
       padding: const EdgeInsets.only(bottom: 25),
@@ -1221,7 +1238,7 @@ class _MainShellState extends State<MainShell> {
           icon: Icons.privacy_tip_outlined,
           title: 'الخصوصية',
           subtitle: 'إعدادات الخصوصية',
-          onTap: () => showInfo(context, 'الخصوصية',
+          onTap: () => showInfo('الخصوصية',
               'خيارات الخصوصية الإضافية قيد التطوير.'),
         ),
         SettingsTile(
@@ -1229,7 +1246,6 @@ class _MainShellState extends State<MainShell> {
           title: 'المظهر',
           subtitle: 'واجهة QAREEB الداكنة',
           onTap: () => showInfo(
-            context,
             'المظهر',
             'خيارات تخصيص الألوان قيد التطوير.',
           ),
@@ -1239,7 +1255,6 @@ class _MainShellState extends State<MainShell> {
           title: 'حول QAREEB',
           subtitle: 'نسخة تجريبية',
           onTap: () => showInfo(
-            context,
             'حول QAREEB',
             'تطبيق للتواصل القريب بين الأجهزة.',
           ),
@@ -1595,15 +1610,3 @@ class _ChatPageState extends State<ChatPage> {
                               ],
                             ),
                           ),
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-            if (replyToId != null)
-              Container(
-                margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
-                padding: const EdgeInsets.all(8),
-                color:
