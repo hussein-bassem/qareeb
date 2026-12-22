@@ -31,11 +31,12 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Install required Android SDK platforms
+      - name: Install and verify Android SDK
         shell: bash
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
 
@@ -57,13 +58,34 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-          test -f "$ANDROID_HOME/platforms/android-34/android.jar"
-          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -d "$ANDROID_HOME/ndk"
+          for API in 34 35; do
+            JAR="$ANDROID_HOME/platforms/android-$API/android.jar"
+
+            if [ ! -s "$JAR" ]; then
+              echo "Missing Android SDK platform: android-$API"
+              exit 1
+            fi
+
+            jar tf "$JAR" | grep -q '^android/accounts/Account.class$' || {
+              echo "Android SDK $API is missing Android framework classes"
+              exit 1
+            }
+
+            echo "Android SDK $API verified"
+          done
+
+          test -d "$ANDROID_HOME/ndk" || {
+            echo "Android NDK directory not found"
+            exit 1
+          }
 
           NDK_VERSION=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
 
-          test -n "$NDK_VERSION"
+          test -n "$NDK_VERSION" || {
+            echo "Android NDK version not found"
+            exit 1
+          }
+
           echo "QAREEB_NDK_VERSION=$NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Prepare stable Android signing key
@@ -91,12 +113,16 @@ jobs:
 
           flutter create --platforms=android --org com.qareeb --project-name app build_project
 
-          # Add Wi-Fi Direct permissions to the freshly generated Android manifest.
+          # Link the generated project to the installed Android SDK.
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > build_project/android/local.properties
+
+          # Add Wi-Fi Direct permissions.
           python3 - <<'PYMANIFEST'
           from pathlib import Path
 
           manifest = Path("build_project/android/app/src/main/AndroidManifest.xml")
           content = manifest.read_text()
+
           permissions = [
               '    <uses-permission android:name="android.permission.INTERNET" />',
               '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
@@ -106,13 +132,26 @@ jobs:
               '    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />',
               '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />',
           ]
-          missing = [line for line in permissions if line.split('android:name="', 1)[1].split('"', 1)[0] not in content]
+
+          missing = [
+              line for line in permissions
+              if line.split('android:name="', 1)[1].split('"', 1)[0] not in content
+          ]
+
           if missing:
               marker = "    <application"
+
               if marker not in content:
                   raise SystemExit("Could not find application tag in AndroidManifest.xml")
-              content = content.replace(marker, "\n".join(missing) + "\n" + marker, 1)
+
+              content = content.replace(
+                  marker,
+                  "\n".join(missing) + "\n" + marker,
+                  1
+              )
+
               manifest.write_text(content)
+
           print("Wi-Fi Direct manifest permissions configured")
           PYMANIFEST
 
@@ -154,7 +193,7 @@ jobs:
           import os
           import re
 
-          # Android Gradle plugin versions
+          # Android Gradle plugin versions.
           settings = Path("android/settings.gradle")
           s = settings.read_text()
 
@@ -179,7 +218,7 @@ jobs:
 
           settings.write_text(s)
 
-          # Gradle wrapper
+          # Gradle wrapper.
           wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
 
           s = re.sub(
@@ -190,7 +229,7 @@ jobs:
 
           wrapper.write_text(s)
 
-          # App Gradle configuration
+          # App Gradle configuration.
           app = Path("android/app/build.gradle")
           s = app.read_text()
 
@@ -203,6 +242,7 @@ jobs:
 
           def set_value(src, key, value):
               pattern = rf'(?m)^(\s*){key}\s*(?:=\s*)?.*$'
+
               if re.search(pattern, src):
                   return re.sub(
                       pattern,
@@ -210,12 +250,14 @@ jobs:
                       src,
                       count=1
                   )
+
               return None
 
           s = set_value(s, 'compileSdkVersion', 'compileSdkVersion 35') or s
           s = set_value(s, 'compileSdk', 'compileSdk = 35') or s
           s = set_value(s, 'namespace', 'namespace = "com.qareeb.app"') or s
           s = set_value(s, 'applicationId', 'applicationId = "com.qareeb.app"') or s
+
           s = set_value(
               s,
               'ndkVersion',
@@ -243,7 +285,7 @@ jobs:
                   1
               )
 
-          # Minimum Android SDK
+          # Minimum Android SDK.
           min_pattern = r'(?m)^(\s*)minSdk(?:Version)?\s*(?:=\s*)?.*$'
 
           if re.search(min_pattern, s):
@@ -267,8 +309,7 @@ jobs:
                   + s[m.end():]
               )
 
-          # Java compatibility and desugaring
-          # Align Java and Kotlin bytecode targets to Java 17 for all Android plugins.
+          # Java compatibility and desugaring.
           if 'compileOptions {' not in s:
               s = s.replace(
                   'android {',
@@ -280,12 +321,12 @@ jobs:
                   1
               )
 
-          # Force existing Android compileOptions to Java 17 as well.
           s = re.sub(
               r'(?m)^(\s*sourceCompatibility\s+)JavaVersion\.VERSION_[A-Z0-9_]+',
               r'\g<1>JavaVersion.VERSION_17',
               s
           )
+
           s = re.sub(
               r'(?m)^(\s*targetCompatibility\s+)JavaVersion\.VERSION_[A-Z0-9_]+',
               r'\g<1>JavaVersion.VERSION_17',
@@ -328,7 +369,7 @@ jobs:
               else:
                   s += '\n\ndependencies {\n' + dependency + '\n}\n'
 
-          # Stable signing configuration
+          # Stable signing configuration.
           def matching_brace(src, opening):
               depth = 0
 
@@ -358,7 +399,6 @@ jobs:
 
               s = s.replace('android {', signing, 1)
 
-          # Find the actual buildTypes block, not signingConfigs.release
           build_types = re.search(r'\bbuildTypes\s*\{', s)
 
           if not build_types:
@@ -403,7 +443,7 @@ jobs:
 
           app.write_text(s)
 
-          # Plugin namespaces and Kotlin JVM target
+          # Plugin namespaces and Kotlin JVM target.
           root = Path("android/build.gradle")
           s = root.read_text()
 
@@ -457,8 +497,6 @@ jobs:
           }
           '''
 
-          # Final task-level JVM alignment after every Android plugin is configured.
-          # This overrides plugin defaults such as Java 1.8 on compileReleaseJavaWithJavac.
           s += '''
 
           gradle.projectsEvaluated {
@@ -483,6 +521,18 @@ jobs:
       - name: Get dependencies
         working-directory: build_project
         run: flutter pub get
+
+      - name: Verify Android SDK is linked
+        working-directory: build_project
+        shell: bash
+        run: |
+          echo "Android SDK path:"
+          cat android/local.properties
+
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -f "$ANDROID_HOME/platforms/android-34/android.jar"
+
+          echo "Android SDK is linked and verified."
 
       - name: Build release APK
         working-directory: build_project
