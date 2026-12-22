@@ -1464,8 +1464,10 @@ class _ChatPageState extends State<ChatPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(widget.name),
-              Text('@${widget.username}',
-                  style: const TextStyle(fontSize: 11, color: muted)),
+              Text(
+                '@${widget.username}',
+                style: const TextStyle(fontSize: 11, color: muted),
+              ),
             ],
           ),
         ),
@@ -1473,7 +1475,7 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             ValueListenableBuilder<List<Device>>(
               valueListenable: deviceFallback,
-              builder: (context, _, __) {
+              builder: (context, devices, child) {
                 final connected =
                     widget.currentDevice().state == SessionState.connected;
                 return Container(
@@ -1483,8 +1485,10 @@ class _ChatPageState extends State<ChatPage> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(connected ? Icons.wifi : Icons.wifi_off,
-                          color: purpleLight),
+                      Icon(
+                        connected ? Icons.wifi : Icons.wifi_off,
+                        color: purpleLight,
+                      ),
                       const SizedBox(width: 8),
                       Text(connected ? 'متصل بالقرب منك' : 'غير متصل'),
                       if (!connected)
@@ -1500,40 +1504,45 @@ class _ChatPageState extends State<ChatPage> {
             Expanded(
               child: ValueListenableBuilder<List<String>>(
                 valueListenable: widget.messages,
-                builder: (context, rawMessages, _) {
-                  final messages = rawMessages.map((raw) {
+                builder: (context, rawMessages, child) {
+                  final chatMessages = rawMessages.map((raw) {
                     final parsed = _decodeLocalMessage(raw);
                     if (parsed != null) return parsed;
                     final mine = raw.startsWith('أنت:');
                     return QareebChatMessage(
                       id: 'legacy-${raw.hashCode}',
-                      text: raw.replaceFirst('أنت: ', '')
+                      text: raw
+                          .replaceFirst('أنت: ', '')
                           .replaceFirst('الطرف الآخر: ', ''),
                       mine: mine,
                       timestamp: 0,
                     );
                   }).toList();
-                  if (messages.isEmpty) {
+
+                  if (chatMessages.isEmpty) {
                     return const EmptyState(
                       icon: Icons.waving_hand_outlined,
                       title: 'ابدأ المحادثة',
                       subtitle: 'أرسل أول رسالة إلى الشخص القريب.',
                     );
                   }
+
                   return ListView.builder(
                     padding: const EdgeInsets.all(14),
-                    itemCount: messages.length,
+                    itemCount: chatMessages.length,
                     itemBuilder: (context, index) {
-                      final message = messages[index];
+                      final message = chatMessages[index];
                       QareebChatMessage? reply;
+
                       if (message.replyTo != null) {
-                        for (final candidate in messages) {
+                        for (final candidate in chatMessages) {
                           if (candidate.id == message.replyTo) {
                             reply = candidate;
                             break;
                           }
                         }
                       }
+
                       return Align(
                         alignment: message.mine
                             ? Alignment.centerLeft
@@ -1561,19 +1570,27 @@ class _ChatPageState extends State<ChatPage> {
                                       color: Colors.black12,
                                       borderRadius: BorderRadius.circular(8),
                                     ),
-                                    child: Text('رد على: ${reply.text}',
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                            color: purpleLight, fontSize: 12)),
+                                    child: Text(
+                                      'رد على: ${reply.text}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: purpleLight,
+                                        fontSize: 12,
+                                      ),
+                                    ),
                                   ),
                                 Text(message.text),
                                 if (message.edited)
                                   const Padding(
                                     padding: EdgeInsets.only(top: 4),
-                                    child: Text('تم التعديل',
-                                        style: TextStyle(
-                                            color: muted, fontSize: 10)),
+                                    child: Text(
+                                      'تم التعديل',
+                                      style: TextStyle(
+                                        color: muted,
+                                        fontSize: 10,
+                                      ),
+                                    ),
                                   ),
                               ],
                             ),
@@ -1589,17 +1606,4 @@ class _ChatPageState extends State<ChatPage> {
               Container(
                 margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
                 padding: const EdgeInsets.all(8),
-                color: surface2,
-                child: Row(
-                  children: [
-                    const Expanded(child: Text('جاري الرد على رسالة')),
-                    IconButton(
-                      onPressed: () => setState(() => replyToId = null),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-              ),
-            SafeArea(
-              child: Padding(
-         
+                color:
