@@ -232,45 +232,62 @@ class _LoginPageState extends State<LoginPage> {
 
   Future<void> signInWithGoogle() async {
     if (loading) return;
+
     setState(() {
       loading = true;
       error = '';
     });
 
     try {
-      final googleSignIn = GoogleSignIn();
-      // عرض قائمة حسابات Google الموجودة على الجهاز في كل مرة.
+      // يفتح نافذة Google الرسمية لاختيار حساب موجود على الجهاز.
+      // signOut هنا يزيل الاختيار السابق من Google Sign-In فقط،
+      // ولا يسجل خروج المستخدم من Firebase.
+      final googleSignIn = GoogleSignIn(
+        scopes: const ['email', 'profile'],
+      );
       await googleSignIn.signOut();
+
       final googleUser = await googleSignIn.signIn();
-      if (googleUser == null) return;
+      if (googleUser == null) {
+        // المستخدم أغلق نافذة اختيار الحساب.
+        return;
+      }
 
       final googleAuth = await googleUser.authentication;
-      if (googleAuth.idToken == null) {
-        throw Exception('GOOGLE_TOKEN_MISSING');
+      final idToken = googleAuth.idToken;
+      if (idToken == null || idToken.isEmpty) {
+        throw Exception('GOOGLE_ID_TOKEN_MISSING');
       }
 
       final googleCredential = GoogleAuthProvider.credential(
         accessToken: googleAuth.accessToken,
-        idToken: googleAuth.idToken,
+        idToken: idToken,
       );
 
       final current = FirebaseAuth.instance.currentUser;
       UserCredential result;
+
       if (current != null && current.isAnonymous) {
-        // ربط Google بالحساب المجهول الحالي للمحافظة على UID.
+        // نحاول ربط حساب Google بالحساب الحالي حتى يبقى UID نفسه.
         result = await current.linkWithCredential(googleCredential);
       } else {
-        result = await FirebaseAuth.instance.signInWithCredential(googleCredential);
+        result = await FirebaseAuth.instance.signInWithCredential(
+          googleCredential,
+        );
       }
 
       final account = result.user;
-      if (account == null) throw Exception('AUTH_USER_NULL');
+      if (account == null) {
+        throw Exception('FIREBASE_USER_MISSING');
+      }
 
       final savedUsername = await _findUsername(account);
       var display = await _profileName(account);
+
       if (display.isEmpty) {
-        display = googleUser.displayName?.trim().isNotEmpty == true
-            ? googleUser.displayName!.trim()
+        final googleName = googleUser.displayName?.trim() ?? '';
+        display = googleName.isNotEmpty
+            ? googleName
             : googleUser.email.split('@').first;
       }
 
@@ -280,6 +297,7 @@ class _LoginPageState extends State<LoginPage> {
       await widget.prefs.setString('qareeb_email', googleUser.email);
 
       if (!mounted) return;
+
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
@@ -291,24 +309,64 @@ class _LoginPageState extends State<LoginPage> {
         ),
       );
     } on FirebaseAuthException catch (e) {
-      if (mounted) {
-        setState(() {
-          error = e.code == 'credential-already-in-use' ||
-                  e.code == 'account-exists-with-different-credential'
-              ? 'هذا حساب Google مرتبط بحساب QAREEB آخر. سجّل خروجك من الحساب الحالي ثم اختره.'
-              : authError(e);
-        });
-      }
+      if (!mounted) return;
+
+      setState(() {
+        final details = (e.message ?? '').trim();
+
+        switch (e.code) {
+          case 'credential-already-in-use':
+          case 'account-exists-with-different-credential':
+            error =
+                'حساب Google هذا مرتبط بحساب QAREEB آخر. '
+                'لا يمكن دمج الحسابين تلقائياً. سجّل الدخول بالحساب المرتبط أولاً. '
+                '( ${e.code} )';
+            break;
+          case 'operation-not-allowed':
+            error =
+                'تسجيل Google غير مفعّل في إعدادات Firebase لهذا التطبيق. '
+                '( ${e.code} )';
+            break;
+          case 'invalid-credential':
+            error =
+                'Firebase رفض بيانات Google. تحقق من ملف google-services.json '
+                'وبصمة SHA-1 وSHA-256. ( ${e.code} )';
+            break;
+          case 'network-request-failed':
+            error = 'تعذر الاتصال بالإنترنت. تحقق من الشبكة وحاول مرة ثانية.';
+            break;
+          case 'too-many-requests':
+            error = 'محاولات كثيرة. انتظر قليلاً ثم حاول مرة ثانية.';
+            break;
+          default:
+            error = 'فشل تسجيل الدخول من Firebase: ${e.code}'
+                '${details.isEmpty ? '' : '\nالتفاصيل: $details'}';
+        }
+      });
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        final details = (e.message ?? '').trim();
+        error = 'تعذر فتح/إكمال تسجيل Google. رمز الخطأ: ${e.code}'
+            '${details.isEmpty ? '' : '\nالتفاصيل: $details'}';
+      });
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          error = e.toString().contains('GOOGLE_TOKEN_MISSING')
-              ? 'لم نستلم رمز Google. تأكد من إعدادات Google في Firebase.'
-              : 'تعذر تسجيل الدخول باستخدام Google. تأكد من الإنترنت وإعدادات Firebase.';
-        });
-      }
+      if (!mounted) return;
+
+      setState(() {
+        final raw = e.toString();
+        if (raw.contains('GOOGLE_ID_TOKEN_MISSING')) {
+          error =
+              'Google لم يرجع رمز تسجيل الدخول. راجع إعداد OAuth وملف google-services.json.';
+        } else {
+          error = 'حدث خطأ أثناء تسجيل Google:\n$raw';
+        }
+      });
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted) {
+        setState(() => loading = false);
+      }
     }
   }
 
