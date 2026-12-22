@@ -917,7 +917,7 @@ class _MainShellState extends State<MainShell> {
       await nearby.init(
         serviceType: 'qareebchat',
         deviceName: ownDeviceName,
-        strategy: Strategy.P2P_CLUSTER,
+        strategy: Strategy.Wi_Fi_P2P,
         callback: (running) async {
           if (!running) return;
 
