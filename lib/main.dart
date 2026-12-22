@@ -2743,7 +2743,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 }
 
-// المجموعات: عامة وخاصة، أعضاء، مشرفون، رمز دعوة ومحادثة جماعية.
+// المجموعات: إدارة الأعضاء والملكية والمغادرة والحذف ومعلومات المجموعة.
 class QareebGroupsPage extends StatefulWidget {
   final String myUid;
   final String myName;
@@ -2756,27 +2756,33 @@ class QareebGroupsPage extends StatefulWidget {
 class _QareebGroupsPageState extends State<QareebGroupsPage> {
   final nameController = TextEditingController();
   bool creating = false;
-
   @override
   void dispose() { nameController.dispose(); super.dispose(); }
 
   Future<void> createGroup(bool isPublic) async {
     final name = nameController.text.trim();
     if (name.isEmpty || widget.myUid.isEmpty) return;
+    if (name.length > 50) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('اسم المجموعة يجب ألا يتجاوز 50 حرفاً')));
+      return;
+    }
     setState(() => creating = true);
     try {
-      final ref = FirebaseFirestore.instance.collection('groups').doc();
-      final inviteCode = '${DateTime.now().microsecondsSinceEpoch}'.substring(5);
-      await ref.set({
-        'name': name,
-        'isPublic': isPublic,
-        'creatorUid': widget.myUid,
-        'adminUids': [widget.myUid],
-        'memberUids': [widget.myUid],
-        'inviteCode': inviteCode,
-        'createdAt': FieldValue.serverTimestamp(),
+      final db = FirebaseFirestore.instance;
+      final ref = db.collection('groups').doc();
+      final code = ref.id;
+      final batch = db.batch();
+      batch.set(ref, {
+        'name': name, 'isPublic': isPublic, 'creatorUid': widget.myUid,
+        'adminUids': [widget.myUid], 'memberUids': [widget.myUid],
+        'inviteCode': code, 'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
+      batch.set(db.collection('inviteCodes').doc(code), {
+        'groupId': ref.id, 'creatorUid': widget.myUid,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
       nameController.clear();
       if (mounted) Navigator.pop(context);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إنشاء المجموعة')));
@@ -2789,15 +2795,21 @@ class _QareebGroupsPageState extends State<QareebGroupsPage> {
     final c = TextEditingController();
     final code = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('الانضمام برمز دعوة'),
-      content: TextField(controller: c, decoration: const InputDecoration(hintText: 'رمز الدعوة')),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('انضمام'))],
+      content: TextField(controller: c, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'رمز الدعوة')),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim().replaceFirst('QAREEB-GROUP:', '')), child: const Text('انضمام'))],
     ));
     c.dispose();
     if (code == null || code.isEmpty) return;
     try {
-      final found = await FirebaseFirestore.instance.collection('groups').where('inviteCode', isEqualTo: code).limit(1).get();
-      if (found.docs.isEmpty) throw Exception('رمز الدعوة غير صحيح');
-      await found.docs.first.reference.update({'memberUids': FieldValue.arrayUnion([widget.myUid])});
+      final db = FirebaseFirestore.instance;
+      final invite = await db.collection('inviteCodes').doc(code).get();
+      if (!invite.exists) throw Exception('رمز الدعوة غير صحيح أو منتهي');
+      final groupId = (invite.data()?['groupId'] ?? '').toString();
+      if (groupId.isEmpty) throw Exception('رمز الدعوة غير صالح');
+      await db.collection('groups').doc(groupId).update({
+        'memberUids': FieldValue.arrayUnion([widget.myUid]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('انضممت للمجموعة')));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر الانضمام: $e')));
@@ -2809,8 +2821,8 @@ class _QareebGroupsPageState extends State<QareebGroupsPage> {
     await showDialog(context: context, builder: (dialogContext) => StatefulBuilder(builder: (context, refresh) => AlertDialog(
       title: const Text('إنشاء مجموعة'),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
-        TextField(controller: nameController, decoration: const InputDecoration(labelText: 'اسم المجموعة')),
-        const SizedBox(height: 12),
+        TextField(controller: nameController, maxLength: 50, decoration: const InputDecoration(labelText: 'اسم المجموعة')),
+        const SizedBox(height: 8),
         SwitchListTile(value: isPublic, onChanged: (v) => refresh(() => isPublic = v), title: const Text('مجموعة عامة'), subtitle: Text(isPublic ? 'يمكن اكتشافها' : 'خاصة بالدعوة فقط')),
       ]),
       actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('إلغاء')), FilledButton(onPressed: creating ? null : () => createGroup(isPublic), child: const Text('إنشاء'))],
@@ -2822,7 +2834,12 @@ class _QareebGroupsPageState extends State<QareebGroupsPage> {
     if (widget.myUid.isEmpty) return const EmptyState(icon: Icons.lock_outline, title: 'سجّل الدخول أولاً', subtitle: 'حتى تنشئ مجموعات وتديرها.');
     final mine = FirebaseFirestore.instance.collection('groups').where('memberUids', arrayContains: widget.myUid);
     return Directionality(textDirection: TextDirection.rtl, child: Column(children: [
-      Padding(padding: const EdgeInsets.fromLTRB(20, 18, 20, 12), child: Row(children: [Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [Text('المجموعات', style: TextStyle(fontSize: 27, fontWeight: FontWeight.bold)), SizedBox(height: 4), Text('مجتمعاتك وأصدقاؤك في مكان واحد', style: TextStyle(color: muted))])), Row(mainAxisSize: MainAxisSize.min, children: [IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => QareebPublicGroupsPage(myUid: widget.myUid))), icon: const Icon(Icons.explore_outlined, color: purpleLight)), IconButton(onPressed: joinByCode, icon: const Icon(Icons.vpn_key_outlined, color: purpleLight)), IconButton.filled(onPressed: showCreateDialog, icon: const Icon(Icons.add))])])),
+      Padding(padding: const EdgeInsets.fromLTRB(20, 18, 20, 12), child: Row(children: [
+        const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('المجموعات', style: TextStyle(fontSize: 27, fontWeight: FontWeight.bold)), SizedBox(height: 4), Text('مجتمعاتك وأصدقاؤك في مكان واحد', style: TextStyle(color: muted))])),
+        IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => QareebPublicGroupsPage(myUid: widget.myUid))), icon: const Icon(Icons.explore_outlined, color: purpleLight)),
+        IconButton(onPressed: joinByCode, icon: const Icon(Icons.vpn_key_outlined, color: purpleLight)),
+        IconButton.filled(onPressed: showCreateDialog, icon: const Icon(Icons.add)),
+      ])),
       Expanded(child: StreamBuilder<QuerySnapshot<Map<String,dynamic>>>(stream: mine.snapshots(), builder: (context, snap) {
         if (snap.hasError) return const EmptyState(icon: Icons.cloud_off, title: 'تعذر تحميل المجموعات', subtitle: 'تحقق من قواعد Firestore والإنترنت.');
         if (!snap.hasData) return const Center(child: CircularProgressIndicator());
@@ -2830,32 +2847,15 @@ class _QareebGroupsPageState extends State<QareebGroupsPage> {
         if (docs.isEmpty) return const EmptyState(icon: Icons.groups_outlined, title: 'ما عندك مجموعات بعد', subtitle: 'أنشئ مجموعة وادعُ أصدقاءك للانضمام.');
         return ListView.builder(itemCount: docs.length, itemBuilder: (context, i) {
           final d = docs[i]; final data = d.data();
-          return Card(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: ListTile(
-              leading: CircleAvatar(
-                backgroundColor: surface2,
-                child: Icon(data['isPublic'] == true ? Icons.public : Icons.lock_outline, color: purpleLight),
-              ),
-              title: Text((data['name'] ?? 'مجموعة').toString()),
-              subtitle: Text('${(data['memberUids'] as List? ?? []).length} أعضاء • ${data['isPublic'] == true ? 'عامة' : 'خاصة'}'),
-              trailing: const Icon(Icons.chevron_left),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => QareebGroupRoom(
-                    groupId: d.id,
-                    groupData: data,
-                    myUid: widget.myUid,
-                    myName: widget.myName,
-                    myUsername: widget.myUsername,
-                  ),
-                ),
-              ),
-            ),
-          );
+          return Card(margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6), child: ListTile(
+            leading: CircleAvatar(backgroundColor: surface2, child: Icon(data['isPublic'] == true ? Icons.public : Icons.lock_outline, color: purpleLight)),
+            title: Text((data['name'] ?? 'مجموعة').toString()),
+            subtitle: Text('${(data['memberUids'] as List? ?? []).length} أعضاء • ${data['isPublic'] == true ? 'عامة' : 'خاصة'}'),
+            trailing: const Icon(Icons.chevron_left),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => QareebGroupRoom(groupId: d.id, groupData: data, myUid: widget.myUid, myName: widget.myName, myUsername: widget.myUsername))),
+          ));
         });
-      }))
+      })),
     ]));
   }
 }
@@ -2880,7 +2880,7 @@ class QareebPublicGroupsPage extends StatelessWidget {
             title: Text((data['name'] ?? 'مجموعة').toString()),
             subtitle: Text('${(data['memberUids'] as List? ?? []).length} أعضاء'),
             trailing: FilledButton(onPressed: () async {
-              try { await doc.reference.update({'memberUids': FieldValue.arrayUnion([myUid])}); if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم الانضمام للمجموعة'))); }
+              try { await doc.reference.update({'memberUids': FieldValue.arrayUnion([myUid]), 'updatedAt': FieldValue.serverTimestamp()}); if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم الانضمام للمجموعة'))); }
               catch (e) { if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر الانضمام: $e'))); }
             }, child: const Text('انضمام')),
           ));
@@ -2899,10 +2899,8 @@ class QareebGroupRoom extends StatefulWidget {
 class _QareebGroupRoomState extends State<QareebGroupRoom> {
   final controller = TextEditingController();
   bool sending = false;
-
-  CollectionReference<Map<String, dynamic>> get messages =>
-      FirebaseFirestore.instance.collection('groups').doc(widget.groupId).collection('messages');
-
+  DocumentReference<Map<String,dynamic>> get groupRef => FirebaseFirestore.instance.collection('groups').doc(widget.groupId);
+  CollectionReference<Map<String,dynamic>> get messages => groupRef.collection('messages');
   @override
   void dispose() { controller.dispose(); super.dispose(); }
 
@@ -2911,44 +2909,43 @@ class _QareebGroupRoomState extends State<QareebGroupRoom> {
     if (value.isEmpty || sending) return;
     setState(() => sending = true);
     try {
-      await messages.add({
-        'senderUid': widget.myUid,
-        'senderName': widget.myName,
-        'senderUsername': widget.myUsername,
-        'text': value,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-      await FirebaseFirestore.instance.collection('groups').doc(widget.groupId).update({'updatedAt': FieldValue.serverTimestamp()});
+      await messages.add({'senderUid': widget.myUid, 'senderName': widget.myName, 'senderUsername': widget.myUsername, 'text': value, 'createdAt': FieldValue.serverTimestamp()});
+      await groupRef.update({'updatedAt': FieldValue.serverTimestamp()});
       controller.clear();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر الإرسال: $e')));
-    } finally { if (mounted) setState(() => sending = false); }
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر الإرسال: $e'))); }
+    finally { if (mounted) setState(() => sending = false); }
   }
 
-  Future<void> invite() async {
-    final code = (widget.groupData['inviteCode'] ?? '').toString();
-    await Clipboard.setData(ClipboardData(text: 'QAREEB-GROUP:$code'));
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم نسخ رمز الدعوة')));
+  Future<void> invite(Map<String,dynamic> data) async {
+    try {
+      var code = (data['inviteCode'] ?? '').toString();
+      if (code.isEmpty) throw Exception('لا يوجد رمز دعوة');
+      // ترقية الرموز القديمة القصيرة إلى معرّف عشوائي طويل للمجموعة.
+      if (code.length < 15) {
+        code = widget.groupId;
+        await groupRef.update({'inviteCode': code, 'updatedAt': FieldValue.serverTimestamp()});
+      }
+      final inviteRef = FirebaseFirestore.instance.collection('inviteCodes').doc(code);
+      final existingInvite = await inviteRef.get();
+      if (!existingInvite.exists) {
+        await inviteRef.set({'groupId': widget.groupId, 'creatorUid': widget.myUid, 'createdAt': FieldValue.serverTimestamp()});
+      }
+      await Clipboard.setData(ClipboardData(text: 'QAREEB-GROUP:$code'));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم نسخ رابط/رمز الدعوة')));
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر إنشاء الدعوة: $e'))); }
   }
 
-  Future<void> manageAdmins() async {
-    final members = (widget.groupData['memberUids'] as List? ?? []).map((e) => e.toString()).toList();
-    final admins = (widget.groupData['adminUids'] as List? ?? []).map((e) => e.toString()).toSet();
-    await showModalBottomSheet(context: context, backgroundColor: surface, isScrollControlled: true, builder: (ctx) => SafeArea(
-      child: SizedBox(height: MediaQuery.of(ctx).size.height * .6, child: Column(children: [
-        const Padding(padding: EdgeInsets.all(16), child: Text('إدارة المشرفين والأعضاء', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
-        Expanded(child: ListView(children: members.map((uid) => SwitchListTile(
-          value: admins.contains(uid),
-          title: Text(uid == widget.myUid ? 'أنت' : 'عضو ${uid.substring(0, uid.length > 8 ? 8 : uid.length)}'),
-          subtitle: Text(admins.contains(uid) ? 'مشرف' : 'عضو'),
-          onChanged: uid == widget.myUid && admins.length == 1 ? null : (value) async {
-            final ref = FirebaseFirestore.instance.collection('groups').doc(widget.groupId);
-            await ref.update({'adminUids': value ? FieldValue.arrayUnion([uid]) : FieldValue.arrayRemove([uid])});
-            if (ctx.mounted) Navigator.pop(ctx);
-          },
-        )).toList())),
-      ])),
+  Future<void> renameGroup(String currentName) async {
+    final c = TextEditingController(text: currentName);
+    final name = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('إعادة تسمية المجموعة'),
+      content: TextField(controller: c, maxLength: 50, decoration: const InputDecoration(labelText: 'الاسم الجديد')),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('حفظ'))],
     ));
+    c.dispose();
+    if (name == null || name.isEmpty || name == currentName) return;
+    try { await groupRef.update({'name': name, 'updatedAt': FieldValue.serverTimestamp()}); }
+    catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذرت إعادة التسمية: $e'))); }
   }
 
   Future<void> addMember() async {
@@ -2956,10 +2953,7 @@ class _QareebGroupRoomState extends State<QareebGroupRoom> {
     final username = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('إضافة عضو باليوزر'),
       content: TextField(controller: input, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'username')),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, input.text.trim().replaceFirst('@', '').toLowerCase()), child: const Text('بحث وإضافة')),
-      ],
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, input.text.trim().replaceFirst('@', '').toLowerCase()), child: const Text('بحث وإضافة'))],
     ));
     input.dispose();
     if (username == null || username.isEmpty) return;
@@ -2967,74 +2961,172 @@ class _QareebGroupRoomState extends State<QareebGroupRoom> {
       final user = await FirebaseFirestore.instance.collection('usernames').doc(username).get();
       final uid = (user.data()?['uid'] ?? '').toString();
       if (!user.exists || uid.isEmpty) throw Exception('لم نعثر على هذا الحساب');
-      await FirebaseFirestore.instance.collection('groups').doc(widget.groupId).update({'memberUids': FieldValue.arrayUnion([uid])});
+      await groupRef.update({'memberUids': FieldValue.arrayUnion([uid]), 'updatedAt': FieldValue.serverTimestamp()});
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تمت إضافة العضو')));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذرت الإضافة: $e')));
-    }
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذرت الإضافة: $e'))); }
   }
+
+  Future<void> manageMembers(Map<String,dynamic> data, bool isAdmin) async {
+    final members = (data['memberUids'] as List? ?? []).map((e) => e.toString()).toList();
+    final admins = (data['adminUids'] as List? ?? []).map((e) => e.toString()).toSet();
+    final creator = (data['creatorUid'] ?? '').toString();
+    await showModalBottomSheet(context: context, backgroundColor: surface, isScrollControlled: true, builder: (ctx) => SafeArea(
+      child: SizedBox(height: MediaQuery.of(ctx).size.height * .68, child: Column(children: [
+        const Padding(padding: EdgeInsets.all(16), child: Text('أعضاء المجموعة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+        Expanded(child: ListView(children: members.map((uid) => ListTile(
+          leading: CircleAvatar(child: Icon(admins.contains(uid) ? Icons.admin_panel_settings : Icons.person)),
+          title: Text(uid == widget.myUid ? 'أنت' : 'عضو ${uid.substring(0, uid.length > 8 ? 8 : uid.length)}'),
+          subtitle: Text(uid == creator ? 'مالك المجموعة' : (admins.contains(uid) ? 'مشرف' : 'عضو')),
+          trailing: isAdmin && uid != widget.myUid && uid != creator ? PopupMenuButton<String>(
+            onSelected: (action) async {
+              try {
+                if (action == 'remove') {
+                  await groupRef.update({'memberUids': FieldValue.arrayRemove([uid]), 'adminUids': FieldValue.arrayRemove([uid]), 'updatedAt': FieldValue.serverTimestamp()});
+                } else if (action == 'admin') {
+                  await groupRef.update({'adminUids': FieldValue.arrayUnion([uid])});
+                } else if (action == 'unadmin') {
+                  await groupRef.update({'adminUids': FieldValue.arrayRemove([uid])});
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر تنفيذ العملية: $e'))); }
+            }, itemBuilder: (_) => [
+              if (admins.contains(uid)) const PopupMenuItem(value: 'unadmin', child: Text('إزالة الإشراف')) else const PopupMenuItem(value: 'admin', child: Text('جعله مشرفاً')),
+              const PopupMenuItem(value: 'remove', child: Text('إزالة من المجموعة')),
+            ],
+          ) : null,
+        )).toList())),
+      ])),
+    ));
+  }
+
+  Future<void> transferOwnership(Map<String,dynamic> data) async {
+    final members = (data['memberUids'] as List? ?? []).map((e) => e.toString()).where((e) => e != widget.myUid).toList();
+    if (members.isEmpty) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أضف عضواً آخر قبل نقل الملكية'))); return; }
+    final selected = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(title: const Text('نقل ملكية المجموعة'), children: members.map((uid) => SimpleDialogOption(onPressed: () => Navigator.pop(ctx, uid), child: Text('عضو ${uid.substring(0, uid.length > 10 ? 10 : uid.length)}'))).toList()));
+    if (selected == null) return;
+    final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('تأكيد نقل الملكية'), content: const Text('بعد النقل لن تكون مالك المجموعة. هل تريد المتابعة؟'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('نقل الملكية'))]));
+    if (confirm != true) return;
+    try {
+      await groupRef.update({'creatorUid': selected, 'adminUids': FieldValue.arrayUnion([selected]), 'updatedAt': FieldValue.serverTimestamp()});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم نقل الملكية')));
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر نقل الملكية: $e'))); }
+  }
+
+  Future<void> leaveGroup(Map<String,dynamic> data) async {
+    if (data['creatorUid'] == widget.myUid) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أنت المالك. انقل الملكية أولاً أو احذف المجموعة.')));
+      return;
+    }
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('مغادرة المجموعة'), content: const Text('متأكد تريد مغادرة المجموعة؟'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('مغادرة'))]));
+    if (ok != true) return;
+    try {
+      await groupRef.update({'memberUids': FieldValue.arrayRemove([widget.myUid]), 'adminUids': FieldValue.arrayRemove([widget.myUid]), 'updatedAt': FieldValue.serverTimestamp()});
+      if (mounted) Navigator.pop(context);
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذرت المغادرة: $e'))); }
+  }
+
+  Future<void> deleteGroup(Map<String,dynamic> data) async {
+    if (data['creatorUid'] != widget.myUid) return;
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('حذف المجموعة نهائياً'), content: const Text('سيتم حذف رسائل المجموعة ثم المجموعة نفسها. لا يمكن التراجع.'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حذف'))]));
+    if (ok != true) return;
+    try {
+      while (true) {
+        final page = await messages.limit(400).get();
+        if (page.docs.isEmpty) break;
+        final batch = FirebaseFirestore.instance.batch();
+        for (final doc in page.docs) { batch.delete(doc.reference); }
+        await batch.commit();
+        if (page.docs.length < 400) break;
+      }
+      final code = (data['inviteCode'] ?? '').toString();
+      if (code.isNotEmpty) await FirebaseFirestore.instance.collection('inviteCodes').doc(code).delete();
+      await groupRef.delete();
+      if (mounted) Navigator.pop(context);
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حذف المجموعة بالكامل: $e'))); }
+  }
+
+  Future<void> showGroupInfo(Map<String,dynamic> data) async {
+    final members = (data['memberUids'] as List? ?? []).length;
+    await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('معلومات المجموعة'),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('الاسم: ${(data['name'] ?? 'مجموعة').toString()}'),
+        const SizedBox(height: 8),
+        Text('النوع: ${data['isPublic'] == true ? 'عامة' : 'خاصة'}'),
+        const SizedBox(height: 8),
+        Text('عدد الأعضاء: $members'),
+        const SizedBox(height: 8),
+        Text('معرّف المجموعة: ${widget.groupId}', textDirection: TextDirection.ltr),
+        const SizedBox(height: 8),
+        Text('المالك: ${(data['creatorUid'] ?? '').toString()}', textDirection: TextDirection.ltr),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+    ));
+  }
+
+  Widget groupMenu(Map<String,dynamic> data, bool isAdmin, bool isCreator) => PopupMenuButton<String>(
+    onSelected: (action) {
+      if (action == 'info') showGroupInfo(data);
+      if (action == 'rename') renameGroup((data['name'] ?? '').toString());
+      if (action == 'members') manageMembers(data, isAdmin);
+      if (action == 'leave') leaveGroup(data);
+      if (action == 'transfer') transferOwnership(data);
+      if (action == 'delete') deleteGroup(data);
+    },
+    itemBuilder: (_) => [
+      const PopupMenuItem(value: 'info', child: Text('معلومات المجموعة')),
+      const PopupMenuItem(value: 'members', child: Text('الأعضاء وإدارتهم')),
+      if (isAdmin) const PopupMenuItem(value: 'rename', child: Text('إعادة تسمية المجموعة')),
+      if (isCreator && (data['memberUids'] as List? ?? []).length > 1) const PopupMenuItem(value: 'transfer', child: Text('نقل الملكية')),
+      if (!isCreator) const PopupMenuItem(value: 'leave', child: Text('مغادرة المجموعة')),
+      if (isCreator) const PopupMenuItem(value: 'delete', child: Text('حذف المجموعة')),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
-    final admins = (widget.groupData['adminUids'] as List? ?? []).map((e) => e.toString()).toSet();
-    final isAdmin = admins.contains(widget.myUid);
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text((widget.groupData['name'] ?? 'مجموعة').toString()),
-          actions: [
-            IconButton(onPressed: invite, icon: const Icon(Icons.link)),
+    return Directionality(textDirection: TextDirection.rtl, child: StreamBuilder<DocumentSnapshot<Map<String,dynamic>>>(
+      stream: groupRef.snapshots(),
+      builder: (context, groupSnap) {
+        if (groupSnap.hasError) return Scaffold(appBar: AppBar(), body: const EmptyState(icon: Icons.cloud_off, title: 'تعذر تحميل المجموعة', subtitle: 'تحقق من الاتصال والصلاحيات.'));
+        if (!groupSnap.hasData) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        if (!groupSnap.data!.exists) return Scaffold(appBar: AppBar(), body: const EmptyState(icon: Icons.group_off, title: 'المجموعة غير موجودة', subtitle: 'ربما تم حذفها.'));
+        final data = groupSnap.data!.data()!;
+        final members = (data['memberUids'] as List? ?? []).map((e) => e.toString()).toList();
+        if (!members.contains(widget.myUid)) return Scaffold(appBar: AppBar(), body: const EmptyState(icon: Icons.logout, title: 'لم تعد عضواً بالمجموعة', subtitle: 'غادرْت هذه المجموعة أو تمت إزالتك.'));
+        final admins = (data['adminUids'] as List? ?? []).map((e) => e.toString()).toSet();
+        final isAdmin = admins.contains(widget.myUid);
+        final isCreator = data['creatorUid'] == widget.myUid;
+        return Scaffold(
+          appBar: AppBar(title: Text((data['name'] ?? 'مجموعة').toString()), actions: [
+            IconButton(onPressed: () => invite(data), icon: const Icon(Icons.link)),
             if (isAdmin) IconButton(onPressed: addMember, icon: const Icon(Icons.person_add_alt_1)),
-            if (isAdmin) IconButton(onPressed: manageAdmins, icon: const Icon(Icons.admin_panel_settings_outlined)),
-          ],
-        ),
-        body: Column(children: [
-          Container(
-            width: double.infinity,
-            color: surface2,
-            padding: const EdgeInsets.all(10),
-            child: Text('${(widget.groupData['memberUids'] as List? ?? []).length} أعضاء • ${widget.groupData['isPublic'] == true ? 'عامة' : 'خاصة'}', textAlign: TextAlign.center),
-          ),
-          Expanded(
-            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            groupMenu(data, isAdmin, isCreator),
+          ]),
+          body: Column(children: [
+            Container(width: double.infinity, color: surface2, padding: const EdgeInsets.all(10), child: Text('${members.length} أعضاء • ${data['isPublic'] == true ? 'عامة' : 'خاصة'}${isCreator ? ' • أنت المالك' : (isAdmin ? ' • أنت مشرف' : '')}', textAlign: TextAlign.center)),
+            Expanded(child: StreamBuilder<QuerySnapshot<Map<String,dynamic>>>(
               stream: messages.orderBy('createdAt').snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.hasError) return const EmptyState(icon: Icons.cloud_off, title: 'تعذر تحميل الرسائل', subtitle: 'تحقق من اتصالك وقواعد Firestore.');
                 if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
                 final docs = snapshot.data!.docs;
+                if (docs.isEmpty) return const EmptyState(icon: Icons.forum_outlined, title: 'ابدأ المحادثة', subtitle: 'أرسل أول رسالة للمجموعة.');
                 return ListView(children: docs.map((doc) {
-                  final data = doc.data();
-                  final mine = data['senderUid'] == widget.myUid;
-                  return Align(
-                    alignment: mine ? Alignment.centerLeft : Alignment.centerRight,
-                    child: Container(
-                      margin: const EdgeInsets.all(6),
-                      padding: const EdgeInsets.all(12),
-                      constraints: const BoxConstraints(maxWidth: 290),
-                      decoration: BoxDecoration(color: mine ? const Color(0xFF49356F) : surface2, borderRadius: BorderRadius.circular(16)),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text((data['senderName'] ?? 'عضو').toString(), style: const TextStyle(color: purpleLight, fontSize: 11)),
-                        Text((data['text'] ?? '').toString()),
-                      ]),
-                    ),
-                  );
+                  final message = doc.data(); final mine = message['senderUid'] == widget.myUid;
+                  return Align(alignment: mine ? Alignment.centerLeft : Alignment.centerRight, child: Container(
+                    margin: const EdgeInsets.all(6), padding: const EdgeInsets.all(12), constraints: const BoxConstraints(maxWidth: 290),
+                    decoration: BoxDecoration(color: mine ? const Color(0xFF49356F) : surface2, borderRadius: BorderRadius.circular(16)),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((message['senderName'] ?? 'عضو').toString(), style: const TextStyle(color: purpleLight, fontSize: 11)), Text((message['text'] ?? '').toString())]),
+                  ));
                 }).toList());
               },
-            ),
-          ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(children: [
-                Expanded(child: TextField(controller: controller, onSubmitted: (_) => send(), decoration: const InputDecoration(hintText: 'اكتب للمجموعة...'))),
-                IconButton.filled(onPressed: sending ? null : send, icon: const Icon(Icons.send)),
-              ]),
-            ),
-          ),
-        ]),
-      ),
-    );
+            )),
+            SafeArea(child: Padding(padding: const EdgeInsets.all(10), child: Row(children: [Expanded(child: TextField(controller: controller, onSubmitted: (_) => send(), decoration: const InputDecoration(hintText: 'اكتب للمجموعة...'))), IconButton.filled(onPressed: sending ? null : send, icon: const Icon(Icons.send))]))),
+          ]),
+        );
+      },
+    ));
   }
 }
 
