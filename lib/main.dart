@@ -10,6 +10,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:onesignal_flutter/onesignal_flutter.dart';
 
 import 'notification_service.dart';
 
@@ -20,6 +21,50 @@ const Color surface = Color(0xFF1D1728);
 const Color surface2 = Color(0xFF292039);
 const Color textColor = Color(0xFFF4EFFB);
 const Color muted = Color(0xFFB9ADC9);
+
+// ضع هنا App ID الحقيقي من لوحة OneSignal.
+// اترك القيمة كما هي مؤقتاً إذا لم تنشئ تطبيق QAREEB في OneSignal بعد.
+const String oneSignalAppId = 'PUT_YOUR_ONESIGNAL_APP_ID_HERE';
+
+bool get oneSignalConfigured =>
+    oneSignalAppId.isNotEmpty &&
+    oneSignalAppId != 'PUT_YOUR_ONESIGNAL_APP_ID_HERE';
+
+Future<void> initializeQareebPush(User? account) async {
+  if (!oneSignalConfigured) {
+    debugPrint('QAREEB: ضع OneSignal App ID لتفعيل الإشعارات البعيدة.');
+    return;
+  }
+
+  try {
+    await OneSignal.initialize(oneSignalAppId);
+    if (account != null) {
+      await OneSignal.login(account.uid);
+    }
+    await OneSignal.Notifications.requestPermission(true);
+  } catch (e) {
+    // لا نوقف تشغيل التطبيق إذا تعذر تهيئة خدمة الإشعارات.
+    debugPrint('QAREEB OneSignal initialization error: $e');
+  }
+}
+
+Future<void> linkQareebPushUser(String uid) async {
+  if (!oneSignalConfigured || uid.isEmpty) return;
+  try {
+    await OneSignal.login(uid);
+  } catch (e) {
+    debugPrint('QAREEB OneSignal login error: $e');
+  }
+}
+
+Future<void> logoutQareebPushUser() async {
+  if (!oneSignalConfigured) return;
+  try {
+    await OneSignal.logout();
+  } catch (e) {
+    debugPrint('QAREEB OneSignal logout error: $e');
+  }
+}
 
 final ValueNotifier<List<Device>> deviceFallback =
     ValueNotifier<List<Device>>([]);
@@ -33,6 +78,7 @@ bool validUsername(String value) {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
+  await initializeQareebPush(FirebaseAuth.instance.currentUser);
 
   final prefs = await SharedPreferences.getInstance();
   await QareebNotifications.initialize(prefs);
@@ -280,6 +326,7 @@ class _LoginPageState extends State<LoginPage> {
       if (account == null) {
         throw Exception('FIREBASE_USER_MISSING');
       }
+      await linkQareebPushUser(account.uid);
 
       final savedUsername = await _findUsername(account);
       var display = await _profileName(account);
@@ -418,6 +465,7 @@ class _LoginPageState extends State<LoginPage> {
 
       final account = credential.user;
       if (account == null) throw Exception('AUTH_USER_NULL');
+      await linkQareebPushUser(account.uid);
 
       String display = isLogin ? '' : name;
       String savedUsername = await _findUsername(account);
@@ -1192,6 +1240,7 @@ class _MainShellState extends State<MainShell> {
       );
       return;
     }
+    await logoutQareebPushUser();
     await FirebaseAuth.instance.signOut();
     await widget.prefs.remove('qareeb_name');
     await widget.prefs.remove('qareeb_user');
