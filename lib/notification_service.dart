@@ -1,10 +1,24 @@
+
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 
 const Color purple = Color(0xFF9B78F2);
 const Color darkSurface = Color(0xFF1D1728);
 const Color mutedText = Color(0xFFB9ADC9);
+
+@pragma('vm:entry-point')
+Future<void> qareebFirebaseMessagingBackgroundHandler(
+  RemoteMessage message,
+) async {
+  await Firebase.initializeApp();
+}
 
 class QareebNotifications {
   static final FlutterLocalNotificationsPlugin _plugin =
@@ -13,12 +27,21 @@ class QareebNotifications {
   static SharedPreferences? _prefs;
   static bool _ready = false;
 
+  static StreamSubscription<RemoteMessage>? _messageSubscription;
+  static StreamSubscription<String>? _tokenSubscription;
+  static StreamSubscription<User?>? _authSubscription;
+
+  static String? _currentToken;
+  static String? _lastUid;
+
   static bool get soundEnabled => _prefs?.getBool('notif_sound') ?? true;
   static bool get vibrationEnabled =>
       _prefs?.getBool('notif_vibration') ?? true;
   static bool get showPreview => _prefs?.getBool('notif_preview') ?? true;
 
   static Future<void> initialize(SharedPreferences prefs) async {
+    if (_ready) return;
+
     _prefs = prefs;
 
     const settings = InitializationSettings(
@@ -27,12 +50,104 @@ class QareebNotifications {
 
     await _plugin.initialize(settings);
 
-    await _plugin
-        .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>()
-        ?.requestNotificationsPermission();
+    final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+
+    await androidPlugin?.requestNotificationsPermission();
+
+    FirebaseMessaging.onBackgroundMessage(
+      qareebFirebaseMessagingBackgroundHandler,
+    );
+
+    await FirebaseMessaging.instance.requestPermission(
+      alert: true,
+      badge: true,
+      sound: true,
+    );
+
+    _messageSubscription =
+        FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
+
+    _tokenSubscription =
+        FirebaseMessaging.instance.onTokenRefresh.listen((token) {
+      _currentToken = token;
+      final user = FirebaseAuth.instance.currentUser;
+      if (user != null) {
+        _saveToken(user, token);
+      }
+    });
+
+    _authSubscription =
+        FirebaseAuth.instance.authStateChanges().listen(_handleAuthChange);
 
     _ready = true;
+  }
+
+  static Future<void> _handleAuthChange(User? user) async {
+    final newUid = user?.uid;
+
+    if (_lastUid != null && _lastUid != newUid && _currentToken != null) {
+      try {
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(_lastUid)
+            .collection('fcmTokens')
+            .doc(_currentToken)
+            .delete();
+      } catch (_) {}
+    }
+
+    _lastUid = newUid;
+
+    if (user != null) {
+      await _registerDevice(user);
+    }
+  }
+
+  static Future<void> _registerDevice(User user) async {
+    try {
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token == null || token.isEmpty) return;
+
+      _currentToken = token;
+      await _saveToken(user, token);
+    } catch (_) {
+      // يعاد التسجيل عند تحديث الرمز أو تسجيل الدخول مرة أخرى.
+    }
+  }
+
+  static Future<void> _saveToken(User user, String token) async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .collection('fcmTokens')
+          .doc(token)
+          .set({
+        'token': token,
+        'platform': 'android',
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (_) {
+      // قد تفشل العملية إلى أن تُحدّث قواعد Firestore.
+    }
+  }
+
+  static Future<void> _handleForegroundMessage(
+    RemoteMessage message,
+  ) async {
+    final notification = message.notification;
+    final data = message.data;
+
+    final senderName =
+        notification?.title ?? data['senderName'] ?? 'رسالة جديدة';
+    final messageText =
+        notification?.body ?? data['message'] ?? 'لديك رسالة جديدة';
+
+    await showMessage(
+      senderName: senderName.toString(),
+      message: messageText.toString(),
+    );
   }
 
   static Future<void> saveOption(String key, bool value) async {
@@ -67,7 +182,9 @@ class QareebNotifications {
           : NotificationVisibility.private,
     );
 
-    final id = DateTime.now().millisecondsSinceEpoch.remainder(2147483647);
+    final id =
+        DateTime.now().millisecondsSinceEpoch.remainder(2147483647);
+
     await _plugin.show(
       id,
       showPreview ? title : 'QAREEB',
@@ -129,6 +246,7 @@ class QareebNotifications {
 
   static Future<void> showTest() async {
     if (!_ready) return;
+
     final details = AndroidNotificationDetails(
       'qareeb_test_${soundEnabled}_${vibrationEnabled}',
       'اختبار الإشعارات',
@@ -150,6 +268,7 @@ class QareebNotifications {
 
 class NotificationSettingsPage extends StatefulWidget {
   final SharedPreferences prefs;
+
   const NotificationSettingsPage({super.key, required this.prefs});
 
   @override
@@ -157,7 +276,8 @@ class NotificationSettingsPage extends StatefulWidget {
       _NotificationSettingsPageState();
 }
 
-class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
+class _NotificationSettingsPageState
+    extends State<NotificationSettingsPage> {
   late bool messages;
   late bool nearby;
   late bool groups;
@@ -240,21 +360,24 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
               subtitle: 'إشعار عند العثور على شخص قريب',
               value: nearby,
               icon: Icons.radar,
-              onChanged: (v) => change('notif_nearby', v, (x) => nearby = x),
+              onChanged: (v) =>
+                  change('notif_nearby', v, (x) => nearby = x),
             ),
             option(
               title: 'المجموعات',
               subtitle: 'إشعارات رسائل ودعوات المجموعات عند ربطها',
               value: groups,
               icon: Icons.groups_outlined,
-              onChanged: (v) => change('notif_groups', v, (x) => groups = x),
+              onChanged: (v) =>
+                  change('notif_groups', v, (x) => groups = x),
             ),
             option(
               title: 'المكالمات',
               subtitle: 'تنبيهات المكالمات عند إضافة نظام المكالمات',
               value: calls,
               icon: Icons.call_outlined,
-              onChanged: (v) => change('notif_calls', v, (x) => calls = x),
+              onChanged: (v) =>
+                  change('notif_calls', v, (x) => calls = x),
             ),
             const SizedBox(height: 16),
             const Text(
@@ -271,7 +394,8 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
               subtitle: 'تشغيل صوت الإشعار',
               value: sound,
               icon: Icons.volume_up_outlined,
-              onChanged: (v) => change('notif_sound', v, (x) => sound = x),
+              onChanged: (v) =>
+                  change('notif_sound', v, (x) => sound = x),
             ),
             option(
               title: 'الاهتزاز',
