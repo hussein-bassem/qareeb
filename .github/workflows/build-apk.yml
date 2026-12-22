@@ -12,7 +12,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,272 +34,181 @@ jobs:
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
-
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-
-          test -d "$ANDROID_HOME/platforms/android-35" || {
-            echo "Android SDK platform 35 is missing."
-            exit 1
-          }
-
-          test -d "$ANDROID_HOME/ndk" || {
-            echo "NDK directory is missing."
-            exit 1
-          }
-
-          NDK_VERSION=$(find "$ANDROID_HOME/ndk" \
-            -mindepth 1 -maxdepth 1 -type d \
-            -printf '%f\n' | sort -V | tail -n 1)
-
-          test -n "$NDK_VERSION" || {
-            echo "No NDK version found."
-            exit 1
-          }
-
+          test -d "$ANDROID_HOME/platforms/android-35"
+          test -d "$ANDROID_HOME/ndk"
+          NDK_VERSION=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
+          test -n "$NDK_VERSION"
           echo "QAREEB_NDK_VERSION=$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Prepare stable Android signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Missing GitHub Secret: KEYSTORE_BASE64"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/qareeb-signing"
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/qareeb-signing/qareeb-upload-key.jks"
+          test -s "$RUNNER_TEMP/qareeb-signing/qareeb-upload-key.jks"
+          echo "QAREEB_KEYSTORE_PATH=$RUNNER_TEMP/qareeb-signing/qareeb-upload-key.jks" >> "$GITHUB_ENV"
 
       - name: Generate Android project
         shell: bash
         run: |
-          test -f google-services.json || {
-            echo "google-services.json is missing."
-            exit 1
-          }
-
-          flutter create --platforms=android \
-            --org com.qareeb \
-            --project-name app \
-            build_project
-
+          test -f google-services.json
+          flutter create --platforms=android --org com.qareeb --project-name app build_project
           cp pubspec.yaml build_project/pubspec.yaml
-
           rm -rf build_project/lib
           mkdir -p build_project/lib
           cp -r lib/. build_project/lib/
+          cp google-services.json build_project/android/app/google-services.json
+          if [ -f pubspec.lock ]; then cp pubspec.lock build_project/pubspec.lock; fi
+          cp "$QAREEB_KEYSTORE_PATH" build_project/android/app/qareeb-upload-key.jks
 
-          cp google-services.json \
-            build_project/android/app/google-services.json
-
-          if [ -f pubspec.lock ]; then
-            cp pubspec.lock build_project/pubspec.lock
-          fi
-
-      - name: Configure Android Gradle
+      - name: Configure Android Gradle and stable signing
         working-directory: build_project
         shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          test -n "$KEYSTORE_PASSWORD" || { echo "Missing KEYSTORE_PASSWORD"; exit 1; }
+          test -n "$KEY_ALIAS" || { echo "Missing KEY_ALIAS"; exit 1; }
+          test -n "$KEY_PASSWORD" || { echo "Missing KEY_PASSWORD"; exit 1; }
+
+          cat > android/key.properties <<EOF
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=qareeb-upload-key.jks
+          EOF
+
           python3 - <<'PY'
           from pathlib import Path
-          import os
-          import re
+          import os, re
 
           settings = Path("android/settings.gradle")
           s = settings.read_text()
-
-          s = re.sub(
-              r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+',
-              r'\g<1>8.6.1',
-              s
-          )
-
-          s = re.sub(
-              r'(id\s+["\']org\.jetbrains\.kotlin\.android["\']\s+version\s+["\'])[^"\']+',
-              r'\g<1>1.9.24',
-              s
-          )
-
+          s = re.sub(r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+', r'\g<1>8.6.1', s)
+          s = re.sub(r'(id\s+["\']org\.jetbrains\.kotlin\.android["\']\s+version\s+["\'])[^"\']+', r'\g<1>1.9.24', s)
           if 'com.google.gms.google-services' not in s:
-              s = s.replace(
-                  'plugins {',
-                  'plugins {\n    id "com.google.gms.google-services" version "4.4.2" apply false',
-                  1
-              )
-
+              s = s.replace('plugins {', 'plugins {\n    id "com.google.gms.google-services" version "4.4.2" apply false', 1)
           settings.write_text(s)
 
           wrapper = Path("android/gradle/wrapper/gradle-wrapper.properties")
-          s = wrapper.read_text()
-
-          s = re.sub(
-              r'(?m)^distributionUrl=.*$',
-              'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip',
-              s
-          )
-
+          s = re.sub(r'(?m)^distributionUrl=.*$', 'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-all.zip', wrapper.read_text())
           wrapper.write_text(s)
 
           app = Path("android/app/build.gradle")
           s = app.read_text()
-
           if 'com.google.gms.google-services' not in s:
-              s = s.replace(
-                  'plugins {',
-                  'plugins {\n    id "com.google.gms.google-services"',
-                  1
-              )
+              s = s.replace('plugins {', 'plugins {\n    id "com.google.gms.google-services"', 1)
 
-          def replace_android_value(source, key, value):
-              pattern = rf'(?m)^(\s*){key}\s*(?:=\s*)?.*$'
-              if re.search(pattern, source):
-                  return re.sub(
-                      pattern,
-                      lambda m: m.group(1) + value,
-                      source,
-                      count=1
-                  )
+          def set_value(src, key, value):
+              pat = rf'(?m)^(\s*){key}\s*(?:=\s*)?.*$'
+              if re.search(pat, src):
+                  return re.sub(pat, lambda m: m.group(1) + value, src, count=1)
               return None
 
-          s = replace_android_value(s, 'compileSdkVersion', 'compileSdkVersion 35') or s
-          s = replace_android_value(s, 'compileSdk', 'compileSdk = 35') or s
-          s = replace_android_value(s, 'namespace', 'namespace = "com.qareeb.app"') or s
-          s = replace_android_value(s, 'applicationId', 'applicationId = "com.qareeb.app"') or s
-          s = replace_android_value(
-              s,
-              'ndkVersion',
-              f'ndkVersion = "{os.environ["QAREEB_NDK_VERSION"]}"'
-          ) or s
+          s = set_value(s, 'compileSdkVersion', 'compileSdkVersion 35') or s
+          s = set_value(s, 'compileSdk', 'compileSdk = 35') or s
+          s = set_value(s, 'namespace', 'namespace = "com.qareeb.app"') or s
+          s = set_value(s, 'applicationId', 'applicationId = "com.qareeb.app"') or s
+          s = set_value(s, 'ndkVersion', f'ndkVersion = "{os.environ["QAREEB_NDK_VERSION"]}"') or s
 
           if not re.search(r'(?m)^\s*ndkVersion\s+', s):
-              s = s.replace(
-                  'android {',
-                  f'android {{\n    ndkVersion = "{os.environ["QAREEB_NDK_VERSION"]}"',
-                  1
-              )
-
+              s = s.replace('android {', f'android {{\n    ndkVersion = "{os.environ["QAREEB_NDK_VERSION"]}"', 1)
           if not re.search(r'(?m)^\s*namespace\s+', s):
-              s = s.replace(
-                  'android {',
-                  'android {\n    namespace = "com.qareeb.app"',
-                  1
-              )
-
+              s = s.replace('android {', 'android {\n    namespace = "com.qareeb.app"', 1)
           if not re.search(r'(?m)^\s*applicationId\s+', s):
-              s = s.replace(
-                  'defaultConfig {',
-                  'defaultConfig {\n        applicationId = "com.qareeb.app"',
-                  1
-              )
+              s = s.replace('defaultConfig {', 'defaultConfig {\n        applicationId = "com.qareeb.app"', 1)
 
-          # Firebase Authentication requires Android minSdk 23.
-          min_pattern = r'(?m)^(\s*)minSdk(?:Version)?\s*(?:=\s*)?.*$'
-
-          if re.search(min_pattern, s):
-              s = re.sub(
-                  min_pattern,
-                  lambda m: m.group(1) + 'minSdk = 23',
-                  s,
-                  count=1
-              )
+          min_pat = r'(?m)^(\s*)minSdk(?:Version)?\s*(?:=\s*)?.*$'
+          if re.search(min_pat, s):
+              s = re.sub(min_pat, lambda m: m.group(1) + 'minSdk = 23', s, count=1)
           else:
-              default_config = re.search(
-                  r'(?m)^(\s*)defaultConfig\s*\{',
-                  s
-              )
-
-              if not default_config:
-                  raise Exception("defaultConfig block not found")
-
-              indent = default_config.group(1) + "    "
-              s = (
-                  s[:default_config.end()]
-                  + "\n"
-                  + indent
-                  + "minSdk = 23"
-                  + s[default_config.end():]
-              )
+              m = re.search(r'(?m)^(\s*)defaultConfig\s*\{', s)
+              if not m: raise Exception("defaultConfig block not found")
+              s = s[:m.end()] + "\n" + m.group(1) + "    minSdk = 23" + s[m.end():]
 
           if 'compileOptions {' not in s:
-              s = s.replace(
-                  'android {',
-                  'android {\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_1_8\n        targetCompatibility JavaVersion.VERSION_1_8\n    }',
-                  1
-              )
-
+              s = s.replace('android {', 'android {\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_1_8\n        targetCompatibility JavaVersion.VERSION_1_8\n    }', 1)
           if 'coreLibraryDesugaringEnabled' not in s:
-              s = s.replace(
-                  'compileOptions {',
-                  'compileOptions {\n        coreLibraryDesugaringEnabled true',
-                  1
-              )
+              s = s.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)
+          s = re.sub(r'jvmTarget\s*=\s*["\'][^"\']+["\']', 'jvmTarget = "1.8"', s)
 
-          s = re.sub(
-              r'jvmTarget\s*=\s*["\'][^"\']+["\']',
-              'jvmTarget = "1.8"',
-              s
-          )
-
-          dependency = '    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"'
-
+          dep = '    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"'
           if 'desugar_jdk_libs' not in s:
-              match = re.search(r'(?m)^dependencies\s*\{', s)
-
-              if match:
-                  start = match.end()
-                  depth = 1
-                  i = start
-
+              m = re.search(r'(?m)^dependencies\s*\{', s)
+              if m:
+                  i, depth = m.end(), 1
                   while i < len(s) and depth:
-                      if s[i] == '{':
-                          depth += 1
-                      elif s[i] == '}':
-                          depth -= 1
+                      if s[i] == '{': depth += 1
+                      elif s[i] == '}': depth -= 1
                       i += 1
-
-                  if depth:
-                      raise Exception("Invalid dependencies block")
-
-                  s = s[:i-1] + '\n' + dependency + '\n' + s[i-1:]
+                  if depth: raise Exception("Invalid dependencies block")
+                  s = s[:i-1] + '\n' + dep + '\n' + s[i-1:]
               else:
-                  s += '\n\ndependencies {\n' + dependency + '\n}\n'
+                  s += '\n\ndependencies {\n' + dep + '\n}\n'
+
+          if 'signingConfigs {' not in s:
+              signing = (
+                  'android {\n'
+                  '    signingConfigs {\n'
+                  '        release {\n'
+                  '            storeFile file("qareeb-upload-key.jks")\n'
+                  '            storePassword System.getenv("KEYSTORE_PASSWORD")\n'
+                  '            keyAlias System.getenv("KEY_ALIAS")\n'
+                  '            keyPassword System.getenv("KEY_PASSWORD")\n'
+                  '        }\n'
+                  '    }'
+              )
+              s = s.replace('android {', signing, 1)
+
+          if 'signingConfig signingConfigs.debug' in s:
+              s = s.replace('signingConfig signingConfigs.debug', 'signingConfig signingConfigs.release')
+          elif re.search(r'buildTypes\s*\{', s):
+              s = re.sub(r'(release\s*\{)', r'\1\n            signingConfig signingConfigs.release', s, count=1)
+          else:
+              s = s.replace('android {', 'android {\n    buildTypes { release { signingConfig signingConfigs.release } }', 1)
 
           app.write_text(s)
 
           root = Path("android/build.gradle")
           s = root.read_text()
-
           s += '''
-
           subprojects { project ->
               project.plugins.withId("com.android.library") {
                   def androidExt = project.extensions.findByName("android")
-
                   def pluginNamespaces = [
                       "flutter_local_notifications": "com.dexterous.flutterlocalnotifications",
                       "flutter_nearby_connections_plus": "com.nankai.flutter_nearby_connections",
                       "shared_preferences_android": "io.flutter.plugins.sharedpreferences"
                   ]
-
-                  if (androidExt != null &&
-                      pluginNamespaces.containsKey(project.name) &&
+                  if (androidExt != null && pluginNamespaces.containsKey(project.name) &&
                       (androidExt.namespace == null || androidExt.namespace.trim().isEmpty())) {
                       androidExt.namespace = pluginNamespaces[project.name]
                   }
               }
-
               project.plugins.withId("org.jetbrains.kotlin.android") {
-                  project.tasks.withType(
-                      org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-                  ).configureEach {
+                  project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
                       kotlinOptions.jvmTarget = "1.8"
                   }
               }
-
               project.plugins.withId("kotlin-android") {
-                  project.tasks.withType(
-                      org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-                  ).configureEach {
+                  project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
                       kotlinOptions.jvmTarget = "1.8"
                   }
               }
           }
           '''
-
           root.write_text(s)
-
-          print("QAREEB Firebase, SDK 23 and Gradle configuration completed.")
-          print("Application ID: com.qareeb.app")
-          print("Minimum Android SDK: 23")
+          print("QAREEB stable signing configuration completed.")
           PY
 
       - name: Get dependencies
@@ -309,11 +217,19 @@ jobs:
 
       - name: Build release APK
         working-directory: build_project
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: flutter build apk --release
 
-      - name: Get SHA fingerprints
+      - name: Show stable release fingerprint
         working-directory: build_project/android
-        run: ./gradlew signingReport
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          keytool -list -v -keystore app/qareeb-upload-key.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | grep -E 'SHA1:|SHA256:|Alias name:'
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
