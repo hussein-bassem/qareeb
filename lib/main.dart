@@ -10,9 +10,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:onesignal_flutter/onesignal_flutter.dart';
 
-import 'notification_service.dart';
 
 const Color purple = Color(0xFF9B78F2);
 const Color purpleLight = Color(0xFFC5AEFF);
@@ -21,50 +19,6 @@ const Color surface = Color(0xFF1D1728);
 const Color surface2 = Color(0xFF292039);
 const Color textColor = Color(0xFFF4EFFB);
 const Color muted = Color(0xFFB9ADC9);
-
-// ضع هنا App ID الحقيقي من لوحة OneSignal.
-// اترك القيمة كما هي مؤقتاً إذا لم تنشئ تطبيق QAREEB في OneSignal بعد.
-const String oneSignalAppId = 'ed5f430f-03c9-4f6f-97fb-cfd0a588c70b';
-
-bool get oneSignalConfigured =>
-    oneSignalAppId.isNotEmpty &&
-    oneSignalAppId != 'PUT_YOUR_ONESIGNAL_APP_ID_HERE';
-
-Future<void> initializeQareebPush(User? account) async {
-  if (!oneSignalConfigured) {
-    debugPrint('QAREEB: ضع OneSignal App ID لتفعيل الإشعارات البعيدة.');
-    return;
-  }
-
-  try {
-    await OneSignal.initialize(oneSignalAppId);
-    if (account != null) {
-      await OneSignal.login(account.uid);
-    }
-    await OneSignal.Notifications.requestPermission(true);
-  } catch (e) {
-    // لا نوقف تشغيل التطبيق إذا تعذر تهيئة خدمة الإشعارات.
-    debugPrint('QAREEB OneSignal initialization error: $e');
-  }
-}
-
-Future<void> linkQareebPushUser(String uid) async {
-  if (!oneSignalConfigured || uid.isEmpty) return;
-  try {
-    await OneSignal.login(uid);
-  } catch (e) {
-    debugPrint('QAREEB OneSignal login error: $e');
-  }
-}
-
-Future<void> logoutQareebPushUser() async {
-  if (!oneSignalConfigured) return;
-  try {
-    await OneSignal.logout();
-  } catch (e) {
-    debugPrint('QAREEB OneSignal logout error: $e');
-  }
-}
 
 final ValueNotifier<List<Device>> deviceFallback =
     ValueNotifier<List<Device>>([]);
@@ -78,10 +32,8 @@ bool validUsername(String value) {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
-  await initializeQareebPush(FirebaseAuth.instance.currentUser);
 
   final prefs = await SharedPreferences.getInstance();
-  await QareebNotifications.initialize(prefs);
 
   final name = prefs.getString('qareeb_name')?.trim() ?? '';
   final user = prefs.getString('qareeb_user')?.trim() ?? '';
@@ -326,7 +278,6 @@ class _LoginPageState extends State<LoginPage> {
       if (account == null) {
         throw Exception('FIREBASE_USER_MISSING');
       }
-      await linkQareebPushUser(account.uid);
 
       final savedUsername = await _findUsername(account);
       var display = await _profileName(account);
@@ -465,7 +416,6 @@ class _LoginPageState extends State<LoginPage> {
 
       final account = credential.user;
       if (account == null) throw Exception('AUTH_USER_NULL');
-      await linkQareebPushUser(account.uid);
 
       String display = isLogin ? '' : name;
       String savedUsername = await _findUsername(account);
@@ -632,8 +582,7 @@ class QareebChatMessage {
   final int timestamp;
   final String? replyTo;
   final bool edited;
-  final Map<String, String> reactions;
-  final String deliveryStatus; // sent, delivered, read
+  final String? reaction;
 
   const QareebChatMessage({
     required this.id,
@@ -642,8 +591,7 @@ class QareebChatMessage {
     required this.timestamp,
     this.replyTo,
     this.edited = false,
-    this.reactions = const {},
-    this.deliveryStatus = 'sent',
+    this.reaction,
   });
 
   Map<String, dynamic> toJson() => {
@@ -653,8 +601,7 @@ class QareebChatMessage {
         'timestamp': timestamp,
         'replyTo': replyTo,
         'edited': edited,
-        'reactions': reactions,
-        'deliveryStatus': deliveryStatus,
+        'reaction': reaction,
       };
 
   factory QareebChatMessage.fromJson(Map<String, dynamic> json) =>
@@ -666,12 +613,7 @@ class QareebChatMessage {
             DateTime.now().millisecondsSinceEpoch,
         replyTo: json['replyTo']?.toString(),
         edited: json['edited'] == true,
-        reactions: (json['reactions'] is Map)
-            ? (json['reactions'] as Map).map(
-                (key, value) => MapEntry(key.toString(), value.toString()),
-              )
-            : const {},
-        deliveryStatus: (json['deliveryStatus'] ?? 'sent').toString(),
+        reaction: json['reaction']?.toString(),
       );
 }
 
@@ -708,11 +650,18 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int selected = 0;
   late String currentUsername;
+  late String currentDisplayName;
 
   @override
   void initState() {
     super.initState();
     currentUsername = widget.user;
+    currentDisplayName = widget.name;
+    favoriteUsers = (widget.prefs.getStringList('qareeb_favorites') ?? []).toSet();
+    archivedUsers = (widget.prefs.getStringList('qareeb_archived') ?? []).toSet();
+    savedContacts = (widget.prefs.getStringList('qareeb_saved_contacts') ?? []).map((e) { try { return Map<String, dynamic>.from(jsonDecode(e)); } catch (_) { return <String, dynamic>{}; } }).where((e) => e.isNotEmpty).toList();
+    pinnedUsers = (widget.prefs.getStringList('qareeb_pinned') ?? []).toSet();
+    hideLastSeen = widget.prefs.getBool('qareeb_hide_last_seen') ?? false;
   }
 
   NearbyService? service;
@@ -723,23 +672,6 @@ class _MainShellState extends State<MainShell> {
       ValueNotifier<List<Device>>([]);
 
   final Map<String, ValueNotifier<List<String>>> conversations = {};
-  String? activeChatId;
-
-  String _unreadKey(String id) => 'qareeb_unread_$id';
-
-  int unreadCount(String id) => widget.prefs.getInt(_unreadKey(id)) ?? 0;
-
-  Future<void> _recordIncomingMessage(String id) async {
-    if (activeChatId == id) return;
-    final next = unreadCount(id) + 1;
-    await widget.prefs.setInt(_unreadKey(id), next);
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _markConversationRead(String id) async {
-    await widget.prefs.setInt(_unreadKey(id), 0);
-    if (mounted) setState(() {});
-  }
 
   final searchController = TextEditingController();
   final usernameSearchController = TextEditingController();
@@ -754,10 +686,83 @@ class _MainShellState extends State<MainShell> {
   bool starting = false;
   bool started = false;
   String status = 'ابدأ البحث لاكتشاف الأجهزة القريبة';
+  Set<String> favoriteUsers = {};
+  Set<String> archivedUsers = {};
+  List<Map<String, dynamic>> savedContacts = [];
+  Set<String> pinnedUsers = {};
+  bool hideLastSeen = false;
+  bool showFavoritesOnly = false;
+
+  Future<void> rememberContact(String name, String username, String deviceId, {String uid = ''}) async {
+    final key = username.trim().toLowerCase();
+    if (key.isEmpty && uid.isEmpty) return;
+    savedContacts.removeWhere((c) =>
+        (key.isNotEmpty && (c['username'] ?? '').toString().toLowerCase() == key) ||
+        (uid.isNotEmpty && (c['uid'] ?? '').toString() == uid));
+    savedContacts.insert(0, {
+      'name': name,
+      'username': key,
+      'uid': uid,
+      'deviceId': deviceId,
+      'savedAt': DateTime.now().millisecondsSinceEpoch,
+    });
+    await widget.prefs.setStringList('qareeb_saved_contacts', savedContacts.map(jsonEncode).toList());
+    if (mounted) setState(() {});
+  }
+
+  Future<void> toggleFavorite(String username) async {
+    final key = username.toLowerCase();
+    setState(() => favoriteUsers.contains(key)
+        ? favoriteUsers.remove(key)
+        : favoriteUsers.add(key));
+    await widget.prefs.setStringList('qareeb_favorites', favoriteUsers.toList());
+  }
+
+  Future<void> togglePinned(String username) async {
+    final key = username.toLowerCase();
+    setState(() => pinnedUsers.contains(key) ? pinnedUsers.remove(key) : pinnedUsers.add(key));
+    await widget.prefs.setStringList('qareeb_pinned', pinnedUsers.toList());
+  }
+
+  Future<void> toggleLastSeen(bool value) async {
+    setState(() => hideLastSeen = value);
+    await widget.prefs.setBool('qareeb_hide_last_seen', value);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      await FirebaseFirestore.instance.collection('users').doc(uid).set({
+        'privacy': {'hideLastSeen': value},
+      }, SetOptions(merge: true));
+    }
+  }
+
+  Future<void> blockProfile(Map<String, dynamic> profile) async {
+    final me = FirebaseAuth.instance.currentUser?.uid;
+    final other = (profile['uid'] ?? '').toString();
+    if (me == null || other.isEmpty || other == me) return;
+    try {
+      await FirebaseFirestore.instance.collection('users').doc(me).collection('blocked').doc(other).set({
+        'uid': other,
+        'username': (profile['username'] ?? '').toString(),
+        'displayName': (profile['displayName'] ?? '').toString(),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حظر الحساب')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر الحظر: $e')));
+    }
+  }
+
+  Future<void> toggleArchived(String username) async {
+    final key = username.toLowerCase();
+    setState(() => archivedUsers.contains(key)
+        ? archivedUsers.remove(key)
+        : archivedUsers.add(key));
+    await widget.prefs.setStringList('qareeb_archived', archivedUsers.toList());
+  }
 
   String get ownDeviceName => currentUsername.isEmpty
-      ? widget.name
-      : '${widget.name} (@$currentUsername)';
+      ? currentDisplayName
+      : '${currentDisplayName} (@$currentUsername)';
 
   String _conversationKey(String id) => 'qareeb_chat_$id';
 
@@ -774,58 +779,19 @@ class _MainShellState extends State<MainShell> {
     await widget.prefs.setStringList(_conversationKey(id), notifier.value);
   }
 
-  Future<void> _sendReceipt(String deviceId, String type, String messageId) async {
-    final nearby = service;
-    if (nearby == null || messageId.isEmpty) return;
-    try {
-      await nearby.sendMessage(deviceId, jsonEncode({
-        'qareeb': 1, 'type': type, 'id': messageId,
-      }));
-    } catch (e) {
-      debugPrint('QAREEB receipt send failed: $e');
-    }
-  }
-
-  Future<void> _markIncomingAsRead(String deviceId) async {
-    final list = conversationFor(deviceId);
-    for (final raw in list.value) {
-      final message = _decodeLocalMessage(raw);
-      if (message != null && !message.mine) {
-        await _sendReceipt(deviceId, 'read', message.id);
+  Future<void> handleIncomingPacket(String deviceId, String raw) async {
+    String stableKey = widget.prefs.getString('qareeb_device_user_$deviceId') ?? '';
+    if (stableKey.isEmpty) {
+      for (final device in devices.value) {
+        if (device.deviceId == deviceId) { stableKey = displayUser(device.deviceName).toLowerCase(); break; }
       }
     }
-    await _markConversationRead(deviceId);
-  }
-
-  Future<void> handleIncomingPacket(String deviceId, String raw) async {
-    final list = conversationFor(deviceId);
+    final conversationKey = stableKey.isEmpty ? deviceId : stableKey;
+    final list = conversationFor(conversationKey);
     try {
       final packet = jsonDecode(raw);
       if (packet is Map && packet['qareeb'] == 1) {
         final type = packet['type']?.toString();
-        if (type == 'delivered' || type == 'read') {
-          final target = packet['id']?.toString();
-          if (target == null || target.isEmpty) return;
-          final updated = <String>[];
-          for (final line in list.value) {
-            final old = _decodeLocalMessage(line);
-            if (old == null || old.id != target || !old.mine) {
-              updated.add(line);
-              continue;
-            }
-            final status = type == 'read' ? 'read' :
-                (old.deliveryStatus == 'read' ? 'read' : 'delivered');
-            updated.add(_encodeLocalMessage(QareebChatMessage(
-              id: old.id, text: old.text, mine: old.mine,
-              timestamp: old.timestamp, replyTo: old.replyTo,
-              edited: old.edited, reactions: old.reactions,
-              deliveryStatus: status,
-            )));
-          }
-          list.value = updated;
-          await saveConversation(deviceId);
-          return;
-        }
         if (type == 'message') {
           final msg = QareebChatMessage(
             id: packet['id']?.toString() ??
@@ -840,13 +806,7 @@ class _MainShellState extends State<MainShell> {
             (line) => _decodeLocalMessage(line)?.id == msg.id,
           )) return;
           list.value = [...list.value, _encodeLocalMessage(msg)];
-          await saveConversation(deviceId);
-          await _sendReceipt(deviceId, 'delivered', msg.id);
-          if (activeChatId == deviceId) {
-            await _sendReceipt(deviceId, 'read', msg.id);
-          } else {
-            await _recordIncomingMessage(deviceId);
-          }
+          await saveConversation(conversationKey);
           String sender = 'شخص قريب';
           for (final device in devices.value) {
             if (device.deviceId == deviceId) {
@@ -854,42 +814,25 @@ class _MainShellState extends State<MainShell> {
               break;
             }
           }
-          unawaited(QareebNotifications.showMessage(
-            senderName: sender,
-            message: msg.text,
-          ));
+          return;
+        }
+        if (type == 'delete') {
+          final target = packet['id']?.toString();
+          if (target == null) return;
+          list.value = list.value.where((line) => _decodeLocalMessage(line)?.id != target).toList();
+          await saveConversation(conversationKey);
           return;
         }
         if (type == 'reaction') {
           final target = packet['id']?.toString();
-          final emoji = packet['emoji']?.toString() ?? '';
-          if (target == null || target.isEmpty) return;
-          final updated = <String>[];
-          for (final line in list.value) {
+          final emoji = packet['emoji']?.toString();
+          if (target == null || emoji == null) return;
+          list.value = list.value.map((line) {
             final old = _decodeLocalMessage(line);
-            if (old == null || old.id != target) {
-              updated.add(line);
-              continue;
-            }
-            final reactions = Map<String, String>.from(old.reactions);
-            if (emoji.isEmpty) {
-              reactions.remove(deviceId);
-            } else {
-              reactions[deviceId] = emoji;
-            }
-            updated.add(_encodeLocalMessage(QareebChatMessage(
-              id: old.id,
-              text: old.text,
-              mine: old.mine,
-              timestamp: old.timestamp,
-              replyTo: old.replyTo,
-              edited: old.edited,
-              reactions: reactions,
-              deliveryStatus: old.deliveryStatus,
-            )));
-          }
-          list.value = updated;
-          await saveConversation(deviceId);
+            if (old == null || old.id != target) return line;
+            return _encodeLocalMessage(QareebChatMessage(id: old.id, text: old.text, mine: old.mine, timestamp: old.timestamp, replyTo: old.replyTo, edited: old.edited, reaction: emoji));
+          }).toList();
+          await saveConversation(conversationKey);
           return;
         }
         if (type == 'edit') {
@@ -907,15 +850,13 @@ class _MainShellState extends State<MainShell> {
                 timestamp: old.timestamp,
                 replyTo: old.replyTo,
                 edited: true,
-                reactions: old.reactions,
-                deliveryStatus: old.deliveryStatus,
               )));
             } else {
               updated.add(line);
             }
           }
           list.value = updated;
-          await saveConversation(deviceId);
+          await saveConversation(conversationKey);
           return;
         }
       }
@@ -931,12 +872,7 @@ class _MainShellState extends State<MainShell> {
         timestamp: DateTime.now().millisecondsSinceEpoch,
       );
       list.value = [...list.value, _encodeLocalMessage(legacy)];
-      await saveConversation(deviceId);
-      await _recordIncomingMessage(deviceId);
-      unawaited(QareebNotifications.showMessage(
-        senderName: 'شخص قريب',
-        message: raw,
-      ));
+      await saveConversation(conversationKey);
     }
   }
 
@@ -984,24 +920,8 @@ class _MainShellState extends State<MainShell> {
       stateSubscription = nearby.stateChangedSubscription(
         callback: (List<Device> list) {
           if (!mounted) return;
-
-          final previous = devices.value.map((d) => d.deviceId).toSet();
-          final added =
-              list.where((d) => !previous.contains(d.deviceId)).toList();
-
           devices.value = List<Device>.from(list);
           deviceFallback.value = List<Device>.from(list);
-
-          for (final item in added) {
-            if (item.deviceName == ownDeviceName) continue;
-
-            unawaited(
-              QareebNotifications.showNearby(
-                displayName(item.deviceName),
-              ),
-            );
-          }
-
           setState(() {
             status = list.isEmpty
                 ? 'نبحث عن أجهزة قريبة...'
@@ -1168,6 +1088,15 @@ class _MainShellState extends State<MainShell> {
     final otherUid = (profile['uid'] ?? '').toString();
     if (otherUid.isEmpty || otherUid == account.uid) return;
 
+    final myUid = account.uid;
+    try {
+      final blocked = await FirebaseFirestore.instance.collection('users').doc(myUid).collection('blocked').doc(otherUid).get();
+      if (blocked.exists) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('هذا الحساب ضمن قائمة الحظر عندك.')));
+        return;
+      }
+    } catch (_) {}
+
     final conversationId = _onlineConversationId(otherUid);
     final conversationRef = FirebaseFirestore.instance
         .collection('conversations')
@@ -1183,6 +1112,10 @@ class _MainShellState extends State<MainShell> {
         });
       }
 
+      final otherUsername = (profile['username'] ?? '').toString();
+      final otherName = (profile['displayName'] ?? 'مستخدم QAREEB').toString();
+      await rememberContact(otherName, otherUsername, otherUid, uid: otherUid);
+
       if (!mounted) return;
       await Navigator.push(
         context,
@@ -1190,9 +1123,9 @@ class _MainShellState extends State<MainShell> {
           builder: (_) => OnlineChatPage(
             conversationId: conversationId,
             otherUid: otherUid,
-            otherName: (profile['displayName'] ?? 'مستخدم QAREEB').toString(),
-            otherUsername: (profile['username'] ?? '').toString(),
-            myName: widget.name,
+            otherName: otherName,
+            otherUsername: otherUsername,
+            myName: currentDisplayName,
           ),
         ),
       );
@@ -1238,7 +1171,7 @@ class _MainShellState extends State<MainShell> {
         'senderUid': account.uid,
         'recipientUid': recipientUid,
         'senderUsername': currentUsername,
-        'senderName': widget.name,
+        'senderName': currentDisplayName,
         'status': 'pending',
         'createdAt': FieldValue.serverTimestamp(),
       });
@@ -1325,8 +1258,10 @@ class _MainShellState extends State<MainShell> {
   }
 
   void openChat(Device device) {
-    activeChatId = device.deviceId;
-    unawaited(_markIncomingAsRead(device.deviceId));
+    final stableKey = displayUser(device.deviceName).toLowerCase();
+    if (stableKey.isNotEmpty) {
+      unawaited(widget.prefs.setString('qareeb_device_user_${device.deviceId}', stableKey));
+    }
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -1335,21 +1270,18 @@ class _MainShellState extends State<MainShell> {
           username: displayUser(device.deviceName),
           deviceId: device.deviceId,
           service: service,
-          messages: conversationFor(device.deviceId),
+          messages: conversationFor(stableKey.isEmpty ? device.deviceId : stableKey),
           prefs: widget.prefs,
-          onMessagesChanged: () => saveConversation(device.deviceId),
+          onMessagesChanged: () => saveConversation(stableKey.isEmpty ? device.deviceId : stableKey),
           currentDevice: () => devices.value.firstWhere(
             (d) => d.deviceId == device.deviceId,
             orElse: () => device,
           ),
           onConnect: () => connect(device),
-          onOpened: () => _markIncomingAsRead(device.deviceId),
+          onFirstMessage: () => rememberContact(displayName(device.deviceName), displayUser(device.deviceName), device.deviceId),
         ),
       ),
-    ).then((_) {
-      if (activeChatId == device.deviceId) activeChatId = null;
-      if (mounted) setState(() {});
-    });
+    );
   }
 
   Future<void> logout() async {
@@ -1362,7 +1294,6 @@ class _MainShellState extends State<MainShell> {
       );
       return;
     }
-    await logoutQareebPushUser();
     await FirebaseAuth.instance.signOut();
     await widget.prefs.remove('qareeb_name');
     await widget.prefs.remove('qareeb_user');
@@ -1374,6 +1305,52 @@ class _MainShellState extends State<MainShell> {
       MaterialPageRoute(builder: (_) => LoginPage(prefs: widget.prefs)),
       (_) => false,
     );
+  }
+
+  Future<void> showBlockedUsers() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    await showModalBottomSheet(context: context, isScrollControlled: true, backgroundColor: surface, builder: (sheetContext) => SafeArea(
+      child: SizedBox(height: MediaQuery.of(sheetContext).size.height * .65, child: Column(children: [
+        const Padding(padding: EdgeInsets.all(16), child: Text('الحسابات المحظورة', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold))),
+        Expanded(child: StreamBuilder<QuerySnapshot<Map<String,dynamic>>>(stream: FirebaseFirestore.instance.collection('users').doc(uid).collection('blocked').snapshots(), builder: (context, snapshot) {
+          if (snapshot.hasError) return const Center(child: Text('تعذر تحميل قائمة الحظر'));
+          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+          if (snapshot.data!.docs.isEmpty) return const Center(child: Text('ماكو حسابات محظورة'));
+          return ListView(children: snapshot.data!.docs.map((doc) { final data=doc.data(); return ListTile(title: Text((data['displayName'] ?? 'مستخدم').toString()), subtitle: Text('@${data['username'] ?? ''}', textDirection: TextDirection.ltr), trailing: TextButton(onPressed: () async { await doc.reference.delete(); }, child: const Text('إلغاء الحظر'))); }).toList());
+        })),
+      ])),
+    ));
+  }
+
+  Future<void> editDisplayName() async {
+    final controller = TextEditingController(text: currentDisplayName);
+    final result = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('تعديل الاسم'),
+      content: TextField(controller: controller, maxLength: 32, decoration: const InputDecoration(labelText: 'الاسم الظاهر')),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('حفظ'))],
+    ));
+    controller.dispose();
+    final name = result?.trim() ?? '';
+    if (name.isEmpty || name == currentDisplayName) return;
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null) return;
+      if (currentUsername.isNotEmpty) {
+        await FirebaseFirestore.instance.collection('usernames').doc(currentUsername.toLowerCase()).set({'displayName': name}, SetOptions(merge: true));
+      }
+      await widget.prefs.setString('qareeb_name', name);
+      await FirebaseFirestore.instance.collection('users').doc(uid).set({'displayName': name, 'username': currentUsername}, SetOptions(merge: true));
+      if (!mounted) return;
+      setState(() => currentDisplayName = name);
+      if (started) {
+        await service?.stopAdvertisingPeer();
+        await service?.startAdvertisingPeer(deviceName: ownDeviceName);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تحديث الاسم')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر تحديث الاسم: $e')));
+    }
   }
 
   Future<void> editUsername() async {
@@ -1445,7 +1422,7 @@ class _MainShellState extends State<MainShell> {
         tx.set(newRef, {
           'uid': account.uid,
           'username': username,
-          'displayName': widget.name,
+          'displayName': currentDisplayName,
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
       });
@@ -1550,14 +1527,12 @@ class _MainShellState extends State<MainShell> {
   Widget build(BuildContext context) {
     final pages = [
       homePage(),
-      chatsPage(),
       nearbyPage(),
-      const ComingSoonPage(
-        title: 'المجموعات',
-        subtitle: 'مساحة تجمعك بأصدقائك',
-        icon: Icons.groups_rounded,
-        description:
-            'نجهّز نظام إنشاء المجموعات ودعوة الأعضاء والمحادثات الجماعية.',
+      chatsPage(),
+      QareebGroupsPage(
+        myUid: FirebaseAuth.instance.currentUser?.uid ?? '',
+        myName: currentDisplayName,
+        myUsername: currentUsername,
       ),
       accountPage(),
     ];
@@ -1585,14 +1560,14 @@ class _MainShellState extends State<MainShell> {
               label: 'الرئيسية',
             ),
             NavigationDestination(
-              icon: Icon(Icons.chat_bubble_outline),
-              selectedIcon: Icon(Icons.chat_bubble),
-              label: 'الدردشات',
-            ),
-            NavigationDestination(
               icon: Icon(Icons.radar),
               selectedIcon: Icon(Icons.radar_rounded),
-              label: 'القريبون',
+              label: 'اكتشف',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.chat_bubble_outline),
+              selectedIcon: Icon(Icons.chat_bubble),
+              label: 'رسائلي',
             ),
             NavigationDestination(
               icon: Icon(Icons.groups_outlined),
@@ -1602,7 +1577,7 @@ class _MainShellState extends State<MainShell> {
             NavigationDestination(
               icon: Icon(Icons.person_outline),
               selectedIcon: Icon(Icons.person),
-              label: 'حسابي',
+              label: 'ملفي',
             ),
           ],
         ),
@@ -1642,280 +1617,256 @@ class _MainShellState extends State<MainShell> {
 
   Widget homePage() {
     return ListView(
-      padding: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
       children: [
-        pageHeader(
-          'QAREEB',
-          'تواصل أقرب، أينما كنت',
-          action: IconButton(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      NotificationSettingsPage(prefs: widget.prefs),
-                ),
-              );
-            },
-            icon: const Icon(
-              Icons.notifications_none_rounded,
-              color: purpleLight,
-              size: 27,
-            ),
+        Row(children: [
+          const BrandMark(size: 48),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('QAREEB', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w900, letterSpacing: 1.2)),
+            Text('أهلاً ${currentDisplayName}', style: const TextStyle(color: muted, fontSize: 13)),
+          ])),
+          IconButton(onPressed: () => setState(() => selected = 4), icon: const Icon(Icons.account_circle_outlined, color: purpleLight, size: 29)),
+        ]),
+        const SizedBox(height: 22),
+        Container(
+          padding: const EdgeInsets.all(22),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(28),
+            gradient: const LinearGradient(colors: [Color(0xFF7651B7), Color(0xFF39265C), Color(0xFF21192F)], begin: Alignment.topRight, end: Alignment.bottomLeft),
+            boxShadow: [BoxShadow(color: purple.withOpacity(.16), blurRadius: 25, offset: const Offset(0, 10))],
           ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          child: Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(25),
-              gradient: const LinearGradient(
-                colors: [
-                  Color(0xFF60419B),
-                  Color(0xFF30204E),
-                  Color(0xFF21192F),
-                ],
-                begin: Alignment.topRight,
-                end: Alignment.bottomLeft,
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.wifi_tethering, color: purpleLight),
-                    SizedBox(width: 8),
-                    Text(
-                      'مساحة QAREEB الخاصة بك',
-                      style: TextStyle(color: Colors.white70),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  'أهلاً ${widget.name}',
-                  style: const TextStyle(
-                    fontSize: 25,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  currentUsername.isEmpty ? 'لم تحدد يوزر بعد' : '@$currentUsername',
-                  textDirection: TextDirection.ltr,
-                  style: const TextStyle(color: Colors.white70),
-                ),
-                const SizedBox(height: 20),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () {
-                          setState(() => selected = 2);
-                          if (!started) startNearby();
-                        },
-                        icon: const Icon(Icons.radar),
-                        label: const Text('اكتشف القريبين'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: purple,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 25),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Row(
-            children: [
-              const Text(
-                'الوصول السريع',
-                style: TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                '${devices.value.length} جهاز',
-                style: const TextStyle(color: muted),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              Expanded(
-                child: QuickTile(
-                  icon: Icons.chat_bubble_outline,
-                  title: 'محادثاتي',
-                  subtitle: 'افتح الدردشات',
-                  onTap: () => setState(() => selected = 1),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: QuickTile(
-                  icon: Icons.radar,
-                  title: 'الأشخاص',
-                  subtitle: 'اكتشف القريبين',
-                  onTap: () => setState(() => selected = 2),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              Expanded(
-                child: QuickTile(
-                  icon: Icons.groups_outlined,
-                  title: 'المجموعات',
-                  subtitle: 'قريباً',
-                  onTap: () => setState(() => selected = 3),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: QuickTile(
-                  icon: Icons.person_outline,
-                  title: 'حسابي',
-                  subtitle: 'الملف والإعدادات',
-                  onTap: () => setState(() => selected = 4),
-                ),
-              ),
-            ],
-          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [const Icon(Icons.alternate_email, color: Colors.white70, size: 17), const SizedBox(width: 6), Text('@$currentUsername', textDirection: TextDirection.ltr, style: const TextStyle(color: Colors.white70))]),
+            const SizedBox(height: 18),
+            const Text('ابقَ قريباً من الناس المهمين', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 7),
+            const Text('ابحث عن حساب، أو تواصل مع شخص قريب منك حتى بدون إنترنت.', style: TextStyle(color: Colors.white70, height: 1.5)),
+            const SizedBox(height: 18),
+            SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: () { setState(() => selected = 1); if (!started) startNearby(); }, icon: const Icon(Icons.radar), label: const Text('اكتشف الأشخاص'), style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: const Color(0xFF39265C)))),
+          ]),
         ),
         const SizedBox(height: 24),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: surface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white10),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.info_outline, color: purpleLight),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    status,
-                    style: const TextStyle(color: muted),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        const Text('اختصاراتك', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 12),
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 1.55,
+          children: [
+            QuickTile(icon: Icons.forum_outlined, title: 'رسائلي', subtitle: '${savedContacts.length} محادثة محفوظة', onTap: () => setState(() => selected = 2)),
+            QuickTile(icon: Icons.people_alt_outlined, title: 'اكتشف', subtitle: 'بحث عالمي وقريب', onTap: () => setState(() => selected = 1)),
+            QuickTile(icon: Icons.groups_2_outlined, title: 'المجموعات', subtitle: 'عامة وخاصة', onTap: () => setState(() => selected = 3)),
+            QuickTile(icon: Icons.star_outline_rounded, title: 'المفضلة', subtitle: '${favoriteUsers.length} حساب', onTap: () => setState(() { selected = 2; showFavoritesOnly = true; searchController.text = ''; })) ,
+          ],
         ),
+        const SizedBox(height: 22),
+        Container(padding: const EdgeInsets.all(15), decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(18), border: Border.all(color: Colors.white10)), child: Row(children: [Icon(started ? Icons.radar : Icons.info_outline, color: purpleLight), const SizedBox(width: 10), Expanded(child: Text(status, style: const TextStyle(color: muted, fontSize: 13)))])),
       ],
     );
   }
 
+  Future<void> showArchiveSheet() async {
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: surface,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(title: Text('المحادثات المؤرشفة')),
+            ...archivedUsers.map((username) => ListTile(
+              leading: const Icon(Icons.archive_outlined),
+              title: Text('@$username', textDirection: TextDirection.ltr),
+              trailing: TextButton(
+                onPressed: () async {
+                  await toggleArchived(username);
+                  if (sheetContext.mounted) Navigator.pop(sheetContext);
+                },
+                child: const Text('استعادة'),
+              ),
+            )),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget chatsPage() {
-    return Column(
-      children: [
-        pageHeader('الدردشات', 'محادثاتك مع الأشخاص القريبين'),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          child: TextField(
-            controller: searchController,
-            onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(
-              hintText: 'ابحث عن محادثة...',
-              prefixIcon: Icon(Icons.search),
+    final query = searchController.text.trim().toLowerCase();
+    final visible = savedContacts.where((c) {
+      final user = (c['username'] ?? '').toString().toLowerCase();
+      final name = (c['name'] ?? '').toString().toLowerCase();
+      return !archivedUsers.contains(user) &&
+          (!showFavoritesOnly || favoriteUsers.contains(user)) &&
+          (query.isEmpty || user.contains(query) || name.contains(query));
+    }).toList();
+    visible.sort((a, b) {
+      final ap = pinnedUsers.contains((a['username'] ?? '').toString().toLowerCase());
+      final bp = pinnedUsers.contains((b['username'] ?? '').toString().toLowerCase());
+      return ap == bp ? 0 : (ap ? -1 : 1);
+    });
+
+    return Column(children: [
+      pageHeader('رسائلي', 'الأشخاص الذين راسلتهم أو راسلوك'),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+        child: Row(children: [
+          Expanded(
+            child: TextField(
+              controller: globalUsernameController,
+              textDirection: TextDirection.ltr,
+              textCapitalization: TextCapitalization.none,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                hintText: 'اكتب اليوزر للبحث عن أي حساب...',
+                prefixIcon: Icon(Icons.search),
+              ),
+              onSubmitted: (_) => searchGlobalUsername(),
             ),
           ),
+          const SizedBox(width: 8),
+          FilledButton(
+            onPressed: globalSearchLoading ? null : searchGlobalUsername,
+            child: globalSearchLoading
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Text('ابحث'),
+          ),
+        ]),
+      ),
+      if (globalSearchError.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+          child: Align(alignment: Alignment.centerRight, child: Text(globalSearchError, style: const TextStyle(color: Colors.orangeAccent))),
         ),
-        const SizedBox(height: 10),
-        Expanded(
-          child: ValueListenableBuilder<List<Device>>(
-            valueListenable: devices,
-            builder: (context, list, _) {
-              final filtered = list.where((d) {
-                if (d.deviceName == ownDeviceName) return false;
-                return d.deviceName
-                    .toLowerCase()
-                    .contains(searchController.text.toLowerCase());
-              }).toList();
-
-              if (filtered.isEmpty) {
-                return const EmptyState(
-                  icon: Icons.forum_outlined,
-                  title: 'ما عندك محادثات ظاهرة',
-                  subtitle:
-                      'اكتشف الأشخاص القريبين حتى تبدأ محادثة جديدة.',
-                );
-              }
-
-              return ListView.builder(
-                itemCount: filtered.length,
-                itemBuilder: (context, index) {
-                  final device = filtered[index];
-                  return ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 7,
-                    ),
-                    leading: const CircleAvatar(
-                      radius: 25,
-                      backgroundColor: surface2,
-                      child: Icon(Icons.person, color: purpleLight),
-                    ),
-                    title: Text(displayName(device.deviceName)),
-                    subtitle: Text('@${displayUser(device.deviceName)}'),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (unreadCount(device.deviceId) > 0)
-                          Container(
-                            constraints: const BoxConstraints(minWidth: 22),
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                            decoration: const BoxDecoration(
-                              color: purpleLight,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Text(
-                              unreadCount(device.deviceId) > 99
-                                  ? '99+'
-                                  : '${unreadCount(device.deviceId)}',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        const SizedBox(width: 8),
-                        const Icon(Icons.chevron_left, color: purpleLight),
-                      ],
-                    ),
-                    onTap: () => openChat(device),
-                  );
-                },
-              );
-            },
+      if (globalSearchResult != null)
+        Card(
+          margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          child: ListTile(
+            leading: const CircleAvatar(backgroundColor: surface2, child: Icon(Icons.person, color: purpleLight)),
+            title: Text((globalSearchResult!['displayName'] ?? 'مستخدم QAREEB').toString()),
+            subtitle: Text('@${globalSearchResult!['username']}', textDirection: TextDirection.ltr),
+            trailing: FilledButton(onPressed: () => openOnlineChat(globalSearchResult!), child: const Text('مراسلة')),
           ),
         ),
-      ],
-    );
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 5),
+        child: Row(children: [
+          ChoiceChip(label: const Text('الكل'), selected: !showFavoritesOnly, onSelected: (_) => setState(() => showFavoritesOnly = false)),
+          const SizedBox(width: 8),
+          ChoiceChip(label: const Text('المفضلة'), selected: showFavoritesOnly, onSelected: (_) => setState(() => showFavoritesOnly = true)),
+        ]),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(18, 10, 18, 4),
+        child: Row(children: [
+          Expanded(child: Text('${visible.length} محادثة محفوظة', style: const TextStyle(color: muted))),
+          TextButton.icon(onPressed: showArchiveSheet, icon: const Icon(Icons.archive_outlined), label: const Text('الأرشيف')),
+        ]),
+      ),
+      Expanded(
+        child: ListView(
+          children: [
+            if (visible.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: EmptyState(icon: Icons.forum_outlined, title: 'ما عندك محادثات محفوظة', subtitle: 'ابحث عن حساب وراسله، أو انتظر رسالة من أحد.'),
+              )
+            else
+              ...visible.map((contact) {
+                final username = (contact['username'] ?? '').toString();
+                final uid = (contact['uid'] ?? '').toString();
+                Device? device;
+                for (final d in devices.value) {
+                  if (displayUser(d.deviceName).toLowerCase() == username.toLowerCase()) { device = d; break; }
+                }
+                final isFavorite = favoriteUsers.contains(username.toLowerCase());
+                return Card(
+                  margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+                  child: ListTile(
+                    leading: CircleAvatar(backgroundColor: surface2, child: Text(((contact['name'] ?? username).toString().isNotEmpty ? (contact['name'] ?? username).toString()[0] : '?').toUpperCase(), style: const TextStyle(color: purpleLight, fontWeight: FontWeight.bold))),
+                    title: Text((contact['name'] ?? username).toString()),
+                    subtitle: Text('@$username', textDirection: TextDirection.ltr),
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (v) async { if (v == 'favorite') await toggleFavorite(username); if (v == 'pin') await togglePinned(username); if (v == 'archive') await toggleArchived(username); },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(value: 'favorite', child: Text(isFavorite ? 'إزالة من المفضلة' : 'إضافة للمفضلة')),
+                        PopupMenuItem(value: 'pin', child: Text(pinnedUsers.contains(username.toLowerCase()) ? 'إلغاء التثبيت' : 'تثبيت المحادثة')),
+                        const PopupMenuItem(value: 'archive', child: Text('أرشفة المحادثة')),
+                      ],
+                    ),
+                    onTap: () {
+                      if (device != null) {
+                        openChat(device!);
+                      } else if (uid.isNotEmpty) {
+                        openOnlineChat({'uid': uid, 'username': username, 'displayName': contact['name'] ?? username});
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('هذا الحساب محفوظ محلياً. ابحث عن اليوزر حتى تفتح محادثة الإنترنت.')));
+                      }
+                    },
+                  ),
+                );
+              }),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(18, 18, 18, 8),
+              child: Text('محادثات الإنترنت', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            ),
+            Builder(builder: (context) {
+              final uid = FirebaseAuth.instance.currentUser?.uid;
+              if (uid == null) return const Padding(padding: EdgeInsets.all(16), child: Text('سجّل الدخول لعرض محادثات الإنترنت.', style: TextStyle(color: muted)));
+              return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: FirebaseFirestore.instance.collection('conversations').where('participants', arrayContains: uid).snapshots(),
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) return const Padding(padding: EdgeInsets.all(12), child: Text('تعذر تحميل محادثات الإنترنت.', style: TextStyle(color: muted)));
+                  if (!snapshot.hasData) return const Padding(padding: EdgeInsets.all(12), child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+                  final docs = snapshot.data!.docs.toList();
+                  docs.sort((a, b) {
+                    final at = a.data()['updatedAt'];
+                    final bt = b.data()['updatedAt'];
+                    final am = at is Timestamp ? at.millisecondsSinceEpoch : 0;
+                    final bm = bt is Timestamp ? bt.millisecondsSinceEpoch : 0;
+                    return bm.compareTo(am);
+                  });
+                  if (docs.isEmpty) return const Padding(padding: EdgeInsets.all(12), child: Text('ما عندك محادثات إنترنت بعد.', style: TextStyle(color: muted)));
+                  return Column(children: docs.map((doc) {
+                    final participants = List<String>.from(doc.data()['participants'] ?? const []);
+                    final otherUid = participants.firstWhere((id) => id != uid, orElse: () => '');
+                    if (otherUid.isEmpty) return const SizedBox.shrink();
+                    return FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      future: FirebaseFirestore.instance.collection('usernames').where('uid', isEqualTo: otherUid).limit(1).get(),
+                      builder: (context, profileSnapshot) {
+                        if (!profileSnapshot.hasData || profileSnapshot.data!.docs.isEmpty) return const SizedBox.shrink();
+                        final profile = profileSnapshot.data!.docs.first.data();
+                        final username = (profile['username'] ?? '').toString();
+                        final displayName = (profile['displayName'] ?? username).toString();
+                        final alreadyLocal = savedContacts.any((c) =>
+                            (c['uid'] ?? '').toString() == otherUid ||
+                            (c['username'] ?? '').toString().toLowerCase() == username.toLowerCase());
+                        if (alreadyLocal) return const SizedBox.shrink();
+                        return Card(
+                          margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+                          child: ListTile(
+                            leading: const CircleAvatar(backgroundColor: surface2, child: Icon(Icons.public, color: purpleLight)),
+                            title: Text(displayName),
+                            subtitle: Text('@$username', textDirection: TextDirection.ltr),
+                            trailing: const Icon(Icons.chevron_left),
+                            onTap: () => openOnlineChat({'uid': otherUid, 'username': username, 'displayName': displayName}),
+                          ),
+                        );
+                      },
+                    );
+                  }).toList());
+                },
+              );
+            }),
+            const SizedBox(height: 20),
+          ],
+        ),
+      ),
+    ]);
   }
 
   Widget nearbyPage() {
@@ -2049,9 +2000,12 @@ class _MainShellState extends State<MainShell> {
                               child: const Text('مراسلة'),
                             ),
                             TextButton(
-                              onPressed: () =>
-                                  sendFollowRequest(globalSearchResult!),
+                              onPressed: () => sendFollowRequest(globalSearchResult!),
                               child: const Text('متابعة'),
+                            ),
+                            TextButton(
+                              onPressed: () => blockProfile(globalSearchResult!),
+                              child: const Text('حظر', style: TextStyle(color: Colors.redAccent)),
                             ),
                           ],
                         ),
@@ -2169,7 +2123,7 @@ class _MainShellState extends State<MainShell> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 25),
       children: [
-        pageHeader('حسابي', 'إدارة حساب QAREEB والإعدادات'),
+        pageHeader('ملفي الشخصي', 'حسابك وإعداداتك وخصوصيتك'),
         const SizedBox(height: 5),
         Center(
           child: Column(
@@ -2177,7 +2131,7 @@ class _MainShellState extends State<MainShell> {
               const BrandMark(size: 85),
               const SizedBox(height: 14),
               Text(
-                widget.name,
+                currentDisplayName,
                 style: const TextStyle(
                   fontSize: 23,
                   fontWeight: FontWeight.bold,
@@ -2193,6 +2147,12 @@ class _MainShellState extends State<MainShell> {
           ),
         ),
         const SizedBox(height: 25),
+        SettingsTile(
+          icon: Icons.badge_outlined,
+          title: 'الاسم الظاهر',
+          subtitle: currentDisplayName,
+          onTap: editDisplayName,
+        ),
         SettingsTile(
           icon: Icons.alternate_email,
           title: 'اسم المستخدم',
@@ -2217,19 +2177,19 @@ class _MainShellState extends State<MainShell> {
                     FirebaseAuth.instance.currentUser?.email ?? 'لا يوجد بريد مسجل.',
                   ),
         ),
+        SwitchListTile(
+          secondary: const Icon(Icons.visibility_off_outlined, color: purpleLight),
+          title: const Text('إخفاء آخر ظهور'),
+          subtitle: const Text('حفظ تفضيلك على هذا الجهاز وحسابك'),
+          value: hideLastSeen,
+          activeColor: purple,
+          onChanged: toggleLastSeen,
+        ),
         SettingsTile(
-          icon: Icons.notifications_outlined,
-          title: 'الإشعارات',
-          subtitle: 'الصوت والاهتزاز والمعاينة',
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) =>
-                    NotificationSettingsPage(prefs: widget.prefs),
-              ),
-            );
-          },
+          icon: Icons.block_outlined,
+          title: 'الحسابات المحظورة',
+          subtitle: 'إدارة الأشخاص الذين حظرتهم',
+          onTap: showBlockedUsers,
         ),
         SettingsTile(
           icon: Icons.privacy_tip_outlined,
@@ -2507,7 +2467,7 @@ class ChatPage extends StatefulWidget {
   final Future<void> Function() onMessagesChanged;
   final Device Function() currentDevice;
   final Future<void> Function() onConnect;
-  final Future<void> Function() onOpened;
+  final Future<void> Function() onFirstMessage;
 
   const ChatPage({
     super.key,
@@ -2520,7 +2480,7 @@ class ChatPage extends StatefulWidget {
     required this.onMessagesChanged,
     required this.currentDevice,
     required this.onConnect,
-    required this.onOpened,
+    required this.onFirstMessage,
   });
 
   @override
@@ -2533,29 +2493,12 @@ class _ChatPageState extends State<ChatPage> {
   String? replyToId;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.onOpened();
-    });
-  }
-
-  @override
   void dispose() {
     controller.dispose();
     super.dispose();
   }
 
   String _newId() => '${DateTime.now().microsecondsSinceEpoch}';
-
-  QareebChatMessage? _messageById(String? id) {
-    if (id == null || id.isEmpty) return null;
-    for (final raw in widget.messages.value) {
-      final message = _decodeLocalMessage(raw);
-      if (message != null && message.id == id) return message;
-    }
-    return null;
-  }
 
   Future<void> _sendPacket(Map<String, dynamic> packet) async {
     if (widget.currentDevice().state != SessionState.connected) {
@@ -2601,6 +2544,11 @@ class _ChatPageState extends State<ChatPage> {
         _encodeLocalMessage(local),
       ];
       await widget.onMessagesChanged();
+      final savedKey = 'qareeb_contact_saved_${widget.username.toLowerCase()}';
+      if (widget.prefs.getBool(savedKey) != true) {
+        await widget.onFirstMessage();
+        await widget.prefs.setBool(savedKey, true);
+      }
       controller.clear();
       setState(() => replyToId = null);
     } catch (e) {
@@ -2665,8 +2613,7 @@ class _ChatPageState extends State<ChatPage> {
           timestamp: old.timestamp,
           replyTo: old.replyTo,
           edited: true,
-          reactions: old.reactions,
-          deliveryStatus: old.deliveryStatus,
+          reaction: old.reaction,
         ));
       }).toList();
       await widget.onMessagesChanged();
@@ -2679,72 +2626,29 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _setReaction(QareebChatMessage message, String emoji) async {
-    final current = message.reactions['me'];
-    final next = current == emoji ? '' : emoji;
+  Future<void> deleteMessage(QareebChatMessage message) async {
+    if (!message.mine) return;
     try {
-      await _sendPacket({
-        'qareeb': 1,
-        'type': 'reaction',
-        'id': message.id,
-        'emoji': next,
-      });
-      final reactions = Map<String, String>.from(message.reactions);
-      if (next.isEmpty) {
-        reactions.remove('me');
-      } else {
-        reactions['me'] = next;
-      }
-      widget.messages.value = widget.messages.value.map((line) {
-        final old = _decodeLocalMessage(line);
-        if (old == null || old.id != message.id) return line;
-        return _encodeLocalMessage(QareebChatMessage(
-          id: old.id,
-          text: old.text,
-          mine: old.mine,
-          timestamp: old.timestamp,
-          replyTo: old.replyTo,
-          edited: old.edited,
-          reactions: reactions,
-          deliveryStatus: old.deliveryStatus,
-        ));
-      }).toList();
+      await _sendPacket({'qareeb': 1, 'type': 'delete', 'id': message.id});
+      widget.messages.value = widget.messages.value.where((line) => _decodeLocalMessage(line)?.id != message.id).toList();
       await widget.onMessagesChanged();
-      if (mounted) setState(() {});
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إضافة التفاعل: $e')),
-        );
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حذف الرسالة للطرفين: $e')));
     }
   }
 
-  void _showReactionPicker(QareebChatMessage message) {
-    const emojis = ['❤️', '😂', '🔥', '👍', '😮', '😢'];
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: surface,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: emojis.map((emoji) => InkWell(
-              borderRadius: BorderRadius.circular(24),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _setReaction(message, emoji);
-              },
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Text(emoji, style: const TextStyle(fontSize: 28)),
-              ),
-            )).toList(),
-          ),
-        ),
-      ),
-    );
+  Future<void> reactToMessage(QareebChatMessage message, String emoji) async {
+    try {
+      await _sendPacket({'qareeb': 1, 'type': 'reaction', 'id': message.id, 'emoji': emoji});
+      widget.messages.value = widget.messages.value.map((line) {
+        final old = _decodeLocalMessage(line);
+        if (old == null || old.id != message.id) return line;
+        return _encodeLocalMessage(QareebChatMessage(id: old.id, text: old.text, mine: old.mine, timestamp: old.timestamp, replyTo: old.replyTo, edited: old.edited, reaction: emoji));
+      }).toList();
+      await widget.onMessagesChanged();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر إضافة التفاعل: $e')));
+    }
   }
 
   void _showMessageActions(QareebChatMessage message) {
@@ -2755,14 +2659,6 @@ class _ChatPageState extends State<ChatPage> {
         child: Wrap(
           children: [
             ListTile(
-              leading: const Icon(Icons.add_reaction_outlined, color: purpleLight),
-              title: const Text('إضافة تفاعل'),
-              onTap: () {
-                Navigator.pop(context);
-                _showReactionPicker(message);
-              },
-            ),
-            ListTile(
               leading: const Icon(Icons.reply, color: purpleLight),
               title: const Text('الرد على الرسالة'),
               onTap: () {
@@ -2770,6 +2666,20 @@ class _ChatPageState extends State<ChatPage> {
                 setState(() => replyToId = message.id);
               },
             ),
+            ListTile(
+              leading: const Icon(Icons.emoji_emotions_outlined, color: purpleLight),
+              title: const Text('تفاعل على الرسالة'),
+              onTap: () {
+                Navigator.pop(context);
+                showModalBottomSheet(context: this.context, backgroundColor: surface, builder: (ctx) => SafeArea(child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: ['❤️','😂','👍','🔥','😮'].map((emoji) => TextButton(onPressed: () { Navigator.pop(ctx); reactToMessage(message, emoji); }, child: Text(emoji, style: const TextStyle(fontSize: 25)))).toList())));
+              },
+            ),
+            if (message.mine)
+              ListTile(
+                leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                title: const Text('حذف للطرفين'),
+                onTap: () { Navigator.pop(context); deleteMessage(message); },
+              ),
             if (message.mine)
               ListTile(
                 leading: const Icon(Icons.edit, color: purpleLight),
@@ -2912,6 +2822,8 @@ class _ChatPageState extends State<ChatPage> {
                                     ),
                                   ),
                                 Text(message.text),
+                                if (message.reaction != null)
+                                  Padding(padding: const EdgeInsets.only(top: 5), child: Text(message.reaction!, style: const TextStyle(fontSize: 17))),
                                 if (message.edited)
                                   const Padding(
                                     padding: EdgeInsets.only(top: 4),
@@ -2923,45 +2835,6 @@ class _ChatPageState extends State<ChatPage> {
                                       ),
                                     ),
                                   ),
-                                if (message.reactions.isNotEmpty)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 7),
-                                    child: Wrap(
-                                      spacing: 5,
-                                      runSpacing: 4,
-                                      children: message.reactions.entries
-                                          .map((entry) => Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                                decoration: BoxDecoration(
-                                                  color: Colors.black26,
-                                                  borderRadius: BorderRadius.circular(14),
-                                                ),
-                                                child: Text(entry.value, style: const TextStyle(fontSize: 14)),
-                                              ))
-                                          .toList(),
-                                    ),
-                                  ),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(message.timestamp)).format(context),
-                                      style: const TextStyle(color: muted, fontSize: 10),
-                                    ),
-                                    if (message.mine) ...[
-                                      const SizedBox(width: 4),
-                                      Icon(
-                                        Icons.done_all,
-                                        size: 15,
-                                        color: message.deliveryStatus == 'read'
-                                            ? Colors.lightBlueAccent
-                                            : message.deliveryStatus == 'delivered'
-                                                ? Colors.white70
-                                                : muted,
-                                      ),
-                                    ],
-                                  ],
-                                ),
                               ],
                             ),
                           ),
@@ -2973,55 +2846,21 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
             if (replyToId != null)
-              Builder(
-                builder: (context) {
-                  final original = _messageById(replyToId);
-                  return Container(
-                    width: double.infinity,
-                    margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: surface2,
-                      borderRadius: BorderRadius.circular(12),
-                      border: const Border(
-                        right: BorderSide(color: purpleLight, width: 3),
-                      ),
+              Container(
+                margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+                padding: const EdgeInsets.all(8),
+                color: surface2,
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text('جاري الرد على رسالة'),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.reply, color: purpleLight, size: 19),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Text(
-                                'الرد على رسالة',
-                                style: TextStyle(
-                                  color: purpleLight,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              Text(
-                                original?.text ?? 'الرسالة الأصلية غير متوفرة',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 13),
-                              ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'إلغاء الرد',
-                          onPressed: () => setState(() => replyToId = null),
-                          icon: const Icon(Icons.close, size: 19),
-                        ),
-                      ],
+                    IconButton(
+                      onPressed: () => setState(() => replyToId = null),
+                      icon: const Icon(Icons.close),
                     ),
-                  );
-                },
+                  ],
+                ),
               ),
             SafeArea(
               child: Padding(
@@ -3051,6 +2890,393 @@ class _ChatPageState extends State<ChatPage> {
         ),
       ),
     );
+  }
+}
+
+// المجموعات: إدارة الأعضاء والملكية والمغادرة والحذف ومعلومات المجموعة.
+class QareebGroupsPage extends StatefulWidget {
+  final String myUid;
+  final String myName;
+  final String myUsername;
+  const QareebGroupsPage({super.key, required this.myUid, required this.myName, required this.myUsername});
+  @override
+  State<QareebGroupsPage> createState() => _QareebGroupsPageState();
+}
+
+class _QareebGroupsPageState extends State<QareebGroupsPage> {
+  final nameController = TextEditingController();
+  bool creating = false;
+  @override
+  void dispose() { nameController.dispose(); super.dispose(); }
+
+  Future<void> createGroup(bool isPublic) async {
+    final name = nameController.text.trim();
+    if (name.isEmpty || widget.myUid.isEmpty) return;
+    if (name.length > 50) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('اسم المجموعة يجب ألا يتجاوز 50 حرفاً')));
+      return;
+    }
+    setState(() => creating = true);
+    try {
+      final db = FirebaseFirestore.instance;
+      final ref = db.collection('groups').doc();
+      final code = ref.id;
+      final batch = db.batch();
+      batch.set(ref, {
+        'name': name, 'isPublic': isPublic, 'creatorUid': widget.myUid,
+        'adminUids': [widget.myUid], 'memberUids': [widget.myUid],
+        'inviteCode': code, 'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      batch.set(db.collection('inviteCodes').doc(code), {
+        'groupId': ref.id, 'creatorUid': widget.myUid,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+      nameController.clear();
+      if (mounted) Navigator.pop(context);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إنشاء المجموعة')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر إنشاء المجموعة: $e')));
+    } finally { if (mounted) setState(() => creating = false); }
+  }
+
+  Future<void> joinByCode() async {
+    final c = TextEditingController();
+    final code = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('الانضمام برمز دعوة'),
+      content: TextField(controller: c, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'رمز الدعوة')),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim().replaceFirst('QAREEB-GROUP:', '')), child: const Text('انضمام'))],
+    ));
+    c.dispose();
+    if (code == null || code.isEmpty) return;
+    try {
+      final db = FirebaseFirestore.instance;
+      final invite = await db.collection('inviteCodes').doc(code).get();
+      if (!invite.exists) throw Exception('رمز الدعوة غير صحيح أو منتهي');
+      final groupId = (invite.data()?['groupId'] ?? '').toString();
+      if (groupId.isEmpty) throw Exception('رمز الدعوة غير صالح');
+      await db.collection('groups').doc(groupId).update({
+        'memberUids': FieldValue.arrayUnion([widget.myUid]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('انضممت للمجموعة')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر الانضمام: $e')));
+    }
+  }
+
+  Future<void> showCreateDialog() async {
+    bool isPublic = false;
+    await showDialog(context: context, builder: (dialogContext) => StatefulBuilder(builder: (context, refresh) => AlertDialog(
+      title: const Text('إنشاء مجموعة'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: nameController, maxLength: 50, decoration: const InputDecoration(labelText: 'اسم المجموعة')),
+        const SizedBox(height: 8),
+        SwitchListTile(value: isPublic, onChanged: (v) => refresh(() => isPublic = v), title: const Text('مجموعة عامة'), subtitle: Text(isPublic ? 'يمكن اكتشافها' : 'خاصة بالدعوة فقط')),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('إلغاء')), FilledButton(onPressed: creating ? null : () => createGroup(isPublic), child: const Text('إنشاء'))],
+    )));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.myUid.isEmpty) return const EmptyState(icon: Icons.lock_outline, title: 'سجّل الدخول أولاً', subtitle: 'حتى تنشئ مجموعات وتديرها.');
+    final mine = FirebaseFirestore.instance.collection('groups').where('memberUids', arrayContains: widget.myUid);
+    return Directionality(textDirection: TextDirection.rtl, child: Column(children: [
+      Padding(padding: const EdgeInsets.fromLTRB(20, 18, 20, 12), child: Row(children: [
+        const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('المجموعات', style: TextStyle(fontSize: 27, fontWeight: FontWeight.bold)), SizedBox(height: 4), Text('مجتمعاتك وأصدقاؤك في مكان واحد', style: TextStyle(color: muted))])),
+        IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => QareebPublicGroupsPage(myUid: widget.myUid))), icon: const Icon(Icons.explore_outlined, color: purpleLight)),
+        IconButton(onPressed: joinByCode, icon: const Icon(Icons.vpn_key_outlined, color: purpleLight)),
+        IconButton.filled(onPressed: showCreateDialog, icon: const Icon(Icons.add)),
+      ])),
+      Expanded(child: StreamBuilder<QuerySnapshot<Map<String,dynamic>>>(stream: mine.snapshots(), builder: (context, snap) {
+        if (snap.hasError) return const EmptyState(icon: Icons.cloud_off, title: 'تعذر تحميل المجموعات', subtitle: 'تحقق من قواعد Firestore والإنترنت.');
+        if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+        final docs = snap.data!.docs;
+        if (docs.isEmpty) return const EmptyState(icon: Icons.groups_outlined, title: 'ما عندك مجموعات بعد', subtitle: 'أنشئ مجموعة وادعُ أصدقاءك للانضمام.');
+        return ListView.builder(itemCount: docs.length, itemBuilder: (context, i) {
+          final d = docs[i]; final data = d.data();
+          return Card(margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6), child: ListTile(
+            leading: CircleAvatar(backgroundColor: surface2, child: Icon(data['isPublic'] == true ? Icons.public : Icons.lock_outline, color: purpleLight)),
+            title: Text((data['name'] ?? 'مجموعة').toString()),
+            subtitle: Text('${(data['memberUids'] as List? ?? []).length} أعضاء • ${data['isPublic'] == true ? 'عامة' : 'خاصة'}'),
+            trailing: const Icon(Icons.chevron_left),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => QareebGroupRoom(groupId: d.id, groupData: data, myUid: widget.myUid, myName: widget.myName, myUsername: widget.myUsername))),
+          ));
+        });
+      })),
+    ]));
+  }
+}
+
+class QareebPublicGroupsPage extends StatelessWidget {
+  final String myUid;
+  const QareebPublicGroupsPage({super.key, required this.myUid});
+  @override
+  Widget build(BuildContext context) {
+    final query = FirebaseFirestore.instance.collection('groups').where('isPublic', isEqualTo: true);
+    return Directionality(textDirection: TextDirection.rtl, child: Scaffold(
+      appBar: AppBar(title: const Text('اكتشف مجموعات عامة')),
+      body: StreamBuilder<QuerySnapshot<Map<String,dynamic>>>(stream: query.snapshots(), builder: (context, snap) {
+        if (snap.hasError) return const EmptyState(icon: Icons.cloud_off, title: 'تعذر تحميل المجموعات', subtitle: 'تحقق من قواعد Firestore.');
+        if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+        final docs = snap.data!.docs.where((d) => !((d.data()['memberUids'] as List? ?? []).contains(myUid))).toList();
+        if (docs.isEmpty) return const EmptyState(icon: Icons.public_off, title: 'ماكو مجموعات عامة جديدة', subtitle: 'ارجع لاحقاً أو أنشئ مجموعة خاصة بك.');
+        return ListView.builder(itemCount: docs.length, itemBuilder: (context, i) {
+          final doc = docs[i]; final data = doc.data();
+          return Card(margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5), child: ListTile(
+            leading: const CircleAvatar(backgroundColor: surface2, child: Icon(Icons.groups, color: purpleLight)),
+            title: Text((data['name'] ?? 'مجموعة').toString()),
+            subtitle: Text('${(data['memberUids'] as List? ?? []).length} أعضاء'),
+            trailing: FilledButton(onPressed: () async {
+              try { await doc.reference.update({'memberUids': FieldValue.arrayUnion([myUid]), 'updatedAt': FieldValue.serverTimestamp()}); if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم الانضمام للمجموعة'))); }
+              catch (e) { if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر الانضمام: $e'))); }
+            }, child: const Text('انضمام')),
+          ));
+        });
+      }),
+    ));
+  }
+}
+
+class QareebGroupRoom extends StatefulWidget {
+  final String groupId; final Map<String,dynamic> groupData; final String myUid; final String myName; final String myUsername;
+  const QareebGroupRoom({super.key, required this.groupId, required this.groupData, required this.myUid, required this.myName, required this.myUsername});
+  @override
+  State<QareebGroupRoom> createState() => _QareebGroupRoomState();
+}
+class _QareebGroupRoomState extends State<QareebGroupRoom> {
+  final controller = TextEditingController();
+  bool sending = false;
+  DocumentReference<Map<String,dynamic>> get groupRef => FirebaseFirestore.instance.collection('groups').doc(widget.groupId);
+  CollectionReference<Map<String,dynamic>> get messages => groupRef.collection('messages');
+  @override
+  void dispose() { controller.dispose(); super.dispose(); }
+
+  Future<void> send() async {
+    final value = controller.text.trim();
+    if (value.isEmpty || sending) return;
+    setState(() => sending = true);
+    try {
+      await messages.add({'senderUid': widget.myUid, 'senderName': widget.myName, 'senderUsername': widget.myUsername, 'text': value, 'createdAt': FieldValue.serverTimestamp()});
+      await groupRef.update({'updatedAt': FieldValue.serverTimestamp()});
+      controller.clear();
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر الإرسال: $e'))); }
+    finally { if (mounted) setState(() => sending = false); }
+  }
+
+  Future<void> invite(Map<String,dynamic> data) async {
+    try {
+      var code = (data['inviteCode'] ?? '').toString();
+      if (code.isEmpty) throw Exception('لا يوجد رمز دعوة');
+      // ترقية الرموز القديمة القصيرة إلى معرّف عشوائي طويل للمجموعة.
+      if (code.length < 15) {
+        code = widget.groupId;
+        await groupRef.update({'inviteCode': code, 'updatedAt': FieldValue.serverTimestamp()});
+      }
+      final inviteRef = FirebaseFirestore.instance.collection('inviteCodes').doc(code);
+      final existingInvite = await inviteRef.get();
+      if (!existingInvite.exists) {
+        await inviteRef.set({'groupId': widget.groupId, 'creatorUid': widget.myUid, 'createdAt': FieldValue.serverTimestamp()});
+      }
+      await Clipboard.setData(ClipboardData(text: 'QAREEB-GROUP:$code'));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم نسخ رابط/رمز الدعوة')));
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر إنشاء الدعوة: $e'))); }
+  }
+
+  Future<void> renameGroup(String currentName) async {
+    final c = TextEditingController(text: currentName);
+    final name = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('إعادة تسمية المجموعة'),
+      content: TextField(controller: c, maxLength: 50, decoration: const InputDecoration(labelText: 'الاسم الجديد')),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('حفظ'))],
+    ));
+    c.dispose();
+    if (name == null || name.isEmpty || name == currentName) return;
+    try { await groupRef.update({'name': name, 'updatedAt': FieldValue.serverTimestamp()}); }
+    catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذرت إعادة التسمية: $e'))); }
+  }
+
+  Future<void> addMember() async {
+    final input = TextEditingController();
+    final username = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('إضافة عضو باليوزر'),
+      content: TextField(controller: input, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'username')),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, input.text.trim().replaceFirst('@', '').toLowerCase()), child: const Text('بحث وإضافة'))],
+    ));
+    input.dispose();
+    if (username == null || username.isEmpty) return;
+    try {
+      final user = await FirebaseFirestore.instance.collection('usernames').doc(username).get();
+      final uid = (user.data()?['uid'] ?? '').toString();
+      if (!user.exists || uid.isEmpty) throw Exception('لم نعثر على هذا الحساب');
+      await groupRef.update({'memberUids': FieldValue.arrayUnion([uid]), 'updatedAt': FieldValue.serverTimestamp()});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تمت إضافة العضو')));
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذرت الإضافة: $e'))); }
+  }
+
+  Future<void> manageMembers(Map<String,dynamic> data, bool isAdmin) async {
+    final members = (data['memberUids'] as List? ?? []).map((e) => e.toString()).toList();
+    final admins = (data['adminUids'] as List? ?? []).map((e) => e.toString()).toSet();
+    final creator = (data['creatorUid'] ?? '').toString();
+    await showModalBottomSheet(context: context, backgroundColor: surface, isScrollControlled: true, builder: (ctx) => SafeArea(
+      child: SizedBox(height: MediaQuery.of(ctx).size.height * .68, child: Column(children: [
+        const Padding(padding: EdgeInsets.all(16), child: Text('أعضاء المجموعة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+        Expanded(child: ListView(children: members.map((uid) => ListTile(
+          leading: CircleAvatar(child: Icon(admins.contains(uid) ? Icons.admin_panel_settings : Icons.person)),
+          title: Text(uid == widget.myUid ? 'أنت' : 'عضو ${uid.substring(0, uid.length > 8 ? 8 : uid.length)}'),
+          subtitle: Text(uid == creator ? 'مالك المجموعة' : (admins.contains(uid) ? 'مشرف' : 'عضو')),
+          trailing: isAdmin && uid != widget.myUid && uid != creator ? PopupMenuButton<String>(
+            onSelected: (action) async {
+              try {
+                if (action == 'remove') {
+                  await groupRef.update({'memberUids': FieldValue.arrayRemove([uid]), 'adminUids': FieldValue.arrayRemove([uid]), 'updatedAt': FieldValue.serverTimestamp()});
+                } else if (action == 'admin') {
+                  await groupRef.update({'adminUids': FieldValue.arrayUnion([uid])});
+                } else if (action == 'unadmin') {
+                  await groupRef.update({'adminUids': FieldValue.arrayRemove([uid])});
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر تنفيذ العملية: $e'))); }
+            }, itemBuilder: (_) => [
+              if (admins.contains(uid)) const PopupMenuItem(value: 'unadmin', child: Text('إزالة الإشراف')) else const PopupMenuItem(value: 'admin', child: Text('جعله مشرفاً')),
+              const PopupMenuItem(value: 'remove', child: Text('إزالة من المجموعة')),
+            ],
+          ) : null,
+        )).toList())),
+      ])),
+    ));
+  }
+
+  Future<void> transferOwnership(Map<String,dynamic> data) async {
+    final members = (data['memberUids'] as List? ?? []).map((e) => e.toString()).where((e) => e != widget.myUid).toList();
+    if (members.isEmpty) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أضف عضواً آخر قبل نقل الملكية'))); return; }
+    final selected = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(title: const Text('نقل ملكية المجموعة'), children: members.map((uid) => SimpleDialogOption(onPressed: () => Navigator.pop(ctx, uid), child: Text('عضو ${uid.substring(0, uid.length > 10 ? 10 : uid.length)}'))).toList()));
+    if (selected == null) return;
+    final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('تأكيد نقل الملكية'), content: const Text('بعد النقل لن تكون مالك المجموعة. هل تريد المتابعة؟'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('نقل الملكية'))]));
+    if (confirm != true) return;
+    try {
+      await groupRef.update({'creatorUid': selected, 'adminUids': FieldValue.arrayUnion([selected]), 'updatedAt': FieldValue.serverTimestamp()});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم نقل الملكية')));
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر نقل الملكية: $e'))); }
+  }
+
+  Future<void> leaveGroup(Map<String,dynamic> data) async {
+    if (data['creatorUid'] == widget.myUid) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أنت المالك. انقل الملكية أولاً أو احذف المجموعة.')));
+      return;
+    }
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('مغادرة المجموعة'), content: const Text('متأكد تريد مغادرة المجموعة؟'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('مغادرة'))]));
+    if (ok != true) return;
+    try {
+      await groupRef.update({'memberUids': FieldValue.arrayRemove([widget.myUid]), 'adminUids': FieldValue.arrayRemove([widget.myUid]), 'updatedAt': FieldValue.serverTimestamp()});
+      if (mounted) Navigator.pop(context);
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذرت المغادرة: $e'))); }
+  }
+
+  Future<void> deleteGroup(Map<String,dynamic> data) async {
+    if (data['creatorUid'] != widget.myUid) return;
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('حذف المجموعة نهائياً'), content: const Text('سيتم حذف رسائل المجموعة ثم المجموعة نفسها. لا يمكن التراجع.'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حذف'))]));
+    if (ok != true) return;
+    try {
+      while (true) {
+        final page = await messages.limit(400).get();
+        if (page.docs.isEmpty) break;
+        final batch = FirebaseFirestore.instance.batch();
+        for (final doc in page.docs) { batch.delete(doc.reference); }
+        await batch.commit();
+        if (page.docs.length < 400) break;
+      }
+      final code = (data['inviteCode'] ?? '').toString();
+      if (code.isNotEmpty) await FirebaseFirestore.instance.collection('inviteCodes').doc(code).delete();
+      await groupRef.delete();
+      if (mounted) Navigator.pop(context);
+    } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذر حذف المجموعة بالكامل: $e'))); }
+  }
+
+  Future<void> showGroupInfo(Map<String,dynamic> data) async {
+    final members = (data['memberUids'] as List? ?? []).length;
+    await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('معلومات المجموعة'),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('الاسم: ${(data['name'] ?? 'مجموعة').toString()}'),
+        const SizedBox(height: 8),
+        Text('النوع: ${data['isPublic'] == true ? 'عامة' : 'خاصة'}'),
+        const SizedBox(height: 8),
+        Text('عدد الأعضاء: $members'),
+        const SizedBox(height: 8),
+        Text('معرّف المجموعة: ${widget.groupId}', textDirection: TextDirection.ltr),
+        const SizedBox(height: 8),
+        Text('المالك: ${(data['creatorUid'] ?? '').toString()}', textDirection: TextDirection.ltr),
+      ]),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+    ));
+  }
+
+  Widget groupMenu(Map<String,dynamic> data, bool isAdmin, bool isCreator) => PopupMenuButton<String>(
+    onSelected: (action) {
+      if (action == 'info') showGroupInfo(data);
+      if (action == 'rename') renameGroup((data['name'] ?? '').toString());
+      if (action == 'members') manageMembers(data, isAdmin);
+      if (action == 'leave') leaveGroup(data);
+      if (action == 'transfer') transferOwnership(data);
+      if (action == 'delete') deleteGroup(data);
+    },
+    itemBuilder: (_) => [
+      const PopupMenuItem(value: 'info', child: Text('معلومات المجموعة')),
+      const PopupMenuItem(value: 'members', child: Text('الأعضاء وإدارتهم')),
+      if (isAdmin) const PopupMenuItem(value: 'rename', child: Text('إعادة تسمية المجموعة')),
+      if (isCreator && (data['memberUids'] as List? ?? []).length > 1) const PopupMenuItem(value: 'transfer', child: Text('نقل الملكية')),
+      if (!isCreator) const PopupMenuItem(value: 'leave', child: Text('مغادرة المجموعة')),
+      if (isCreator) const PopupMenuItem(value: 'delete', child: Text('حذف المجموعة')),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(textDirection: TextDirection.rtl, child: StreamBuilder<DocumentSnapshot<Map<String,dynamic>>>(
+      stream: groupRef.snapshots(),
+      builder: (context, groupSnap) {
+        if (groupSnap.hasError) return Scaffold(appBar: AppBar(), body: const EmptyState(icon: Icons.cloud_off, title: 'تعذر تحميل المجموعة', subtitle: 'تحقق من الاتصال والصلاحيات.'));
+        if (!groupSnap.hasData) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        if (!groupSnap.data!.exists) return Scaffold(appBar: AppBar(), body: const EmptyState(icon: Icons.group_off, title: 'المجموعة غير موجودة', subtitle: 'ربما تم حذفها.'));
+        final data = groupSnap.data!.data()!;
+        final members = (data['memberUids'] as List? ?? []).map((e) => e.toString()).toList();
+        if (!members.contains(widget.myUid)) return Scaffold(appBar: AppBar(), body: const EmptyState(icon: Icons.logout, title: 'لم تعد عضواً بالمجموعة', subtitle: 'غادرْت هذه المجموعة أو تمت إزالتك.'));
+        final admins = (data['adminUids'] as List? ?? []).map((e) => e.toString()).toSet();
+        final isAdmin = admins.contains(widget.myUid);
+        final isCreator = data['creatorUid'] == widget.myUid;
+        return Scaffold(
+          appBar: AppBar(title: Text((data['name'] ?? 'مجموعة').toString()), actions: [
+            IconButton(onPressed: () => invite(data), icon: const Icon(Icons.link)),
+            if (isAdmin) IconButton(onPressed: addMember, icon: const Icon(Icons.person_add_alt_1)),
+            groupMenu(data, isAdmin, isCreator),
+          ]),
+          body: Column(children: [
+            Container(width: double.infinity, color: surface2, padding: const EdgeInsets.all(10), child: Text('${members.length} أعضاء • ${data['isPublic'] == true ? 'عامة' : 'خاصة'}${isCreator ? ' • أنت المالك' : (isAdmin ? ' • أنت مشرف' : '')}', textAlign: TextAlign.center)),
+            Expanded(child: StreamBuilder<QuerySnapshot<Map<String,dynamic>>>(
+              stream: messages.orderBy('createdAt').snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) return const EmptyState(icon: Icons.cloud_off, title: 'تعذر تحميل الرسائل', subtitle: 'تحقق من اتصالك وقواعد Firestore.');
+                if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+                final docs = snapshot.data!.docs;
+                if (docs.isEmpty) return const EmptyState(icon: Icons.forum_outlined, title: 'ابدأ المحادثة', subtitle: 'أرسل أول رسالة للمجموعة.');
+                return ListView(children: docs.map((doc) {
+                  final message = doc.data(); final mine = message['senderUid'] == widget.myUid;
+                  return Align(alignment: mine ? Alignment.centerLeft : Alignment.centerRight, child: Container(
+                    margin: const EdgeInsets.all(6), padding: const EdgeInsets.all(12), constraints: const BoxConstraints(maxWidth: 290),
+                    decoration: BoxDecoration(color: mine ? const Color(0xFF49356F) : surface2, borderRadius: BorderRadius.circular(16)),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((message['senderName'] ?? 'عضو').toString(), style: const TextStyle(color: purpleLight, fontSize: 11)), Text((message['text'] ?? '').toString())]),
+                  ));
+                }).toList());
+              },
+            )),
+            SafeArea(child: Padding(padding: const EdgeInsets.all(10), child: Row(children: [Expanded(child: TextField(controller: controller, onSubmitted: (_) => send(), decoration: const InputDecoration(hintText: 'اكتب للمجموعة...'))), IconButton.filled(onPressed: sending ? null : send, icon: const Icon(Icons.send))]))),
+          ]),
+        );
+      },
+    ));
   }
 }
 
