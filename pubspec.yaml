@@ -21,6 +21,7 @@ dependencies:
   cloud_firestore: ^5.5.1
   google_sign_in: ^6.2.2
   firebase_messaging: ^15.1.5
+  onesignal_flutter: ^5.7.3
 
 dev_dependencies:
   flutter_test:
