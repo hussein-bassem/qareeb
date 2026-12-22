@@ -249,16 +249,29 @@ jobs:
               )
 
           # Java compatibility and desugaring
+          # Align Java and Kotlin bytecode targets to Java 17 for all Android plugins.
           if 'compileOptions {' not in s:
               s = s.replace(
                   'android {',
                   'android {\n'
                   '    compileOptions {\n'
-                  '        sourceCompatibility JavaVersion.VERSION_1_8\n'
-                  '        targetCompatibility JavaVersion.VERSION_1_8\n'
+                  '        sourceCompatibility JavaVersion.VERSION_17\n'
+                  '        targetCompatibility JavaVersion.VERSION_17\n'
                   '    }',
                   1
               )
+
+          # Force existing Android compileOptions to Java 17 as well.
+          s = re.sub(
+              r'(?m)^(\s*sourceCompatibility\s+)JavaVersion\.VERSION_[A-Z0-9_]+',
+              r'\g<1>JavaVersion.VERSION_17',
+              s
+          )
+          s = re.sub(
+              r'(?m)^(\s*targetCompatibility\s+)JavaVersion\.VERSION_[A-Z0-9_]+',
+              r'\g<1>JavaVersion.VERSION_17',
+              s
+          )
 
           if 'coreLibraryDesugaringEnabled' not in s:
               s = s.replace(
@@ -269,7 +282,7 @@ jobs:
 
           s = re.sub(
               r'jvmTarget\s*=\s*["\'][^"\']+["\']',
-              'jvmTarget = "1.8"',
+              'jvmTarget = "17"',
               s
           )
 
@@ -397,13 +410,13 @@ jobs:
 
               project.plugins.withId("org.jetbrains.kotlin.android") {
                   project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-                      kotlinOptions.jvmTarget = "1.8"
+                      kotlinOptions.jvmTarget = "17"
                   }
               }
 
               project.plugins.withId("kotlin-android") {
                   project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-                      kotlinOptions.jvmTarget = "1.8"
+                      kotlinOptions.jvmTarget = "17"
                   }
               }
           }
