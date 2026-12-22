@@ -12,7 +12,20 @@
           "package_name": "com.qareeb.app"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "788075319490-37ngecdlgegnqtmo11s5ik0vspf67584.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.qareeb.app",
+            "certificate_hash": "b5445dee428764348cab6d3d77de8f8b98b0eeec"
+          }
+        },
+        {
+          "client_id": "788075319490-ckdkg2a2kc0qv4pklvvrnfs8eger1cf3.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyCAZZufsRGPav14a4r2br_2aFFOskXev7k"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "788075319490-ckdkg2a2kc0qv4pklvvrnfs8eger1cf3.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
