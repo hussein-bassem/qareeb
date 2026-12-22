@@ -31,7 +31,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Verify Android SDK
+      - name: Install required Android SDK platforms
         shell: bash
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -39,12 +39,31 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
 
-          test -d "$ANDROID_HOME/platforms/android-35"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android sdkmanager was not found"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+
+          "$SDKMANAGER" --install \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          test -f "$ANDROID_HOME/platforms/android-34/android.jar"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -d "$ANDROID_HOME/ndk"
 
           NDK_VERSION=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
-          test -n "$NDK_VERSION"
 
+          test -n "$NDK_VERSION"
           echo "QAREEB_NDK_VERSION=$NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Prepare stable Android signing key
@@ -464,41 +483,6 @@ jobs:
       - name: Get dependencies
         working-directory: build_project
         run: flutter pub get
-
-      # google_sign_in_android 6.1.31 pins compileSdk to 34. The runner is
-      # provisioned with Android 35, so align this plugin to the installed SDK.
-      - name: Align Google Sign-In Android compile SDK
-        working-directory: build_project
-        shell: bash
-        run: |
-          python3 - <<'PYPLUGIN'
-          from pathlib import Path
-          import os
-          import re
-
-          cache = Path(os.environ.get("PUB_CACHE", Path.home() / ".pub-cache"))
-          plugin_files = list(cache.glob("hosted/pub.dev/google_sign_in_android-*/android/build.gradle"))
-          if not plugin_files:
-              raise SystemExit("google_sign_in_android Gradle file was not found in PUB_CACHE")
-
-          changed = False
-          for gradle_file in plugin_files:
-              content = gradle_file.read_text()
-              updated = re.sub(
-                  r'(?m)^(\s*compileSdk(?:Version)?\s*(?:=\s*)?)34\b',
-                  r'\g<1>35',
-                  content,
-              )
-              if updated != content:
-                  gradle_file.write_text(updated)
-                  changed = True
-              if not re.search(r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?35\b', updated):
-                  raise SystemExit(f"Could not verify compileSdk 35 in {gradle_file}")
-              print(f"Verified Android compile SDK 35: {gradle_file}")
-
-          if not changed:
-              print("Google Sign-In plugin already targets Android SDK 35.")
-          PYPLUGIN
 
       - name: Build release APK
         working-directory: build_project
