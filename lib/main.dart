@@ -666,8 +666,13 @@ class _MainShellState extends State<MainShell> {
 
   final searchController = TextEditingController();
   final usernameSearchController = TextEditingController();
+  final globalUsernameController = TextEditingController();
   String searchedUsername = '';
   bool hasSearchedUsername = false;
+
+  bool globalSearchLoading = false;
+  Map<String, dynamic>? globalSearchResult;
+  String globalSearchError = '';
 
   bool starting = false;
   bool started = false;
@@ -790,6 +795,7 @@ class _MainShellState extends State<MainShell> {
     service?.stopAdvertisingPeer();
     searchController.dispose();
     usernameSearchController.dispose();
+    globalUsernameController.dispose();
     devices.dispose();
 
     for (final item in conversations.values) {
@@ -892,6 +898,135 @@ class _MainShellState extends State<MainShell> {
           status = 'تعذر تشغيل البحث: $e';
         });
       }
+    }
+  }
+
+  Future<void> searchGlobalUsername() async {
+    final username = globalUsernameController.text
+        .trim()
+        .replaceFirst(RegExp(r'^@'), '')
+        .toLowerCase();
+
+    if (username.isEmpty) {
+      setState(() {
+        globalSearchResult = null;
+        globalSearchError = 'اكتب اليوزر أولاً.';
+      });
+      return;
+    }
+
+    if (!validUsername(username)) {
+      setState(() {
+        globalSearchResult = null;
+        globalSearchError = 'صيغة اليوزر غير صحيحة.';
+      });
+      return;
+    }
+
+    setState(() {
+      globalSearchLoading = true;
+      globalSearchResult = null;
+      globalSearchError = '';
+    });
+
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection('usernames')
+          .doc(username)
+          .get();
+
+      if (!mounted) return;
+
+      if (!snapshot.exists) {
+        setState(() {
+          globalSearchError = 'ما لقينا حساب بهذا اليوزر.';
+        });
+        return;
+      }
+
+      final data = snapshot.data() ?? <String, dynamic>{};
+      final uid = (data['uid'] ?? '').toString();
+      if (uid.isEmpty) {
+        setState(() {
+          globalSearchError = 'بيانات هذا الحساب غير مكتملة.';
+        });
+        return;
+      }
+
+      if (uid == FirebaseAuth.instance.currentUser?.uid) {
+        setState(() {
+          globalSearchError = 'هذا يوزرك أنت.';
+        });
+        return;
+      }
+
+      setState(() {
+        globalSearchResult = {
+          'uid': uid,
+          'username': (data['username'] ?? username).toString(),
+          'displayName': (data['displayName'] ?? 'مستخدم QAREEB').toString(),
+        };
+      });
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        globalSearchError = e.code == 'permission-denied'
+            ? 'ما عدنا صلاحية للبحث. تحقق من قواعد Firestore.'
+            : 'تعذر البحث حالياً. تحقق من الإنترنت وحاول ثانية.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        globalSearchError = 'حدث خطأ أثناء البحث. حاول مرة ثانية.';
+      });
+    } finally {
+      if (mounted) setState(() => globalSearchLoading = false);
+    }
+  }
+
+  Future<void> sendFollowRequest(Map<String, dynamic> profile) async {
+    final account = FirebaseAuth.instance.currentUser;
+    if (account == null) return;
+
+    final recipientUid = (profile['uid'] ?? '').toString();
+    if (recipientUid.isEmpty || recipientUid == account.uid) return;
+
+    final requestId = '${recipientUid}_${account.uid}';
+    final requestRef = FirebaseFirestore.instance
+        .collection('followRequests')
+        .doc(requestId);
+
+    try {
+      final existing = await requestRef.get();
+      if (existing.exists) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('سبق وأرسلت طلب متابعة لهذا الحساب.')),
+        );
+        return;
+      }
+
+      await requestRef.set({
+        'senderUid': account.uid,
+        'recipientUid': recipientUid,
+        'senderUsername': currentUsername,
+        'senderName': widget.name,
+        'status': 'pending',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم إرسال طلب المتابعة.')),
+      );
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      final message = e.code == 'permission-denied'
+          ? 'قواعد Firestore ما تسمح بطلبات المتابعة بعد. حدّث القواعد أولاً.'
+          : 'تعذر إرسال الطلب. تحقق من الإنترنت وحاول ثانية.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
     }
   }
 
@@ -1526,44 +1661,162 @@ class _MainShellState extends State<MainShell> {
   }
 
   Widget nearbyPage() {
-    return Column(
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 20),
       children: [
         pageHeader(
-          'الأشخاص القريبون',
-          'اكتشف الأجهزة التي تشغّل QAREEB حولك',
+          'اكتشف الأشخاص',
+          'ابحث عن أي حساب أو اكتشف الأجهزة القريبة',
           action: IconButton(
             onPressed: started ? refreshNearby : null,
             icon: const Icon(Icons.refresh, color: purpleLight),
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Container(
-            padding: const EdgeInsets.all(15),
+            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: surface,
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.white10),
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  started ? Icons.radar : Icons.wifi_tethering,
-                  color: purpleLight,
-                  size: 27,
+                const Row(
+                  children: [
+                    Icon(Icons.public, color: purpleLight),
+                    SizedBox(width: 8),
+                    Text(
+                      'بحث عالمي عن حساب',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    status,
-                    style: const TextStyle(color: muted),
+                const SizedBox(height: 8),
+                const Text(
+                  'اكتب اليوزر للعثور على حساب QAREEB حتى لو صاحبه بعيد عنك.',
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+                const SizedBox(height: 13),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: globalUsernameController,
+                        textDirection: TextDirection.ltr,
+                        textCapitalization: TextCapitalization.none,
+                        autocorrect: false,
+                        decoration: const InputDecoration(
+                          hintText: 'مثال: qareeb123',
+                          prefixIcon: Icon(Icons.alternate_email),
+                        ),
+                        onSubmitted: (_) => searchGlobalUsername(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed:
+                          globalSearchLoading ? null : searchGlobalUsername,
+                      child: globalSearchLoading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.search),
+                    ),
+                  ],
+                ),
+                if (globalSearchError.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    globalSearchError,
+                    style: const TextStyle(color: Colors.orangeAccent),
                   ),
-                ),
+                ],
+                if (globalSearchResult != null) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: surface2,
+                      borderRadius: BorderRadius.circular(15),
+                    ),
+                    child: Row(
+                      children: [
+                        const CircleAvatar(
+                          backgroundColor: Color(0xFF49356F),
+                          child: Icon(Icons.person, color: purpleLight),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                globalSearchResult!['displayName'].toString(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                '@${globalSearchResult!['username']}',
+                                textDirection: TextDirection.ltr,
+                                style: const TextStyle(
+                                  color: muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: () =>
+                              sendFollowRequest(globalSearchResult!),
+                          child: const Text('متابعة'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         ),
+        const SizedBox(height: 22),
         Padding(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'الأجهزة القريبة',
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              Text(
+                started ? status : 'البحث متوقف',
+                style: const TextStyle(color: muted, fontSize: 11),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(16),
           child: SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
@@ -1574,128 +1827,70 @@ class _MainShellState extends State<MainShell> {
                     ? 'جاري التشغيل...'
                     : started
                         ? 'البحث يعمل'
-                        : 'بدء البحث عن القريبين',
+                        : 'بدء البحث عن الأجهزة القريبة',
               ),
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: usernameSearchController,
-                  enabled: started,
-                  textDirection: TextDirection.ltr,
-                  textCapitalization: TextCapitalization.none,
-                  decoration: const InputDecoration(
-                    hintText: 'اكتب يوزر الشخص القريب',
-                    prefixIcon: Icon(Icons.alternate_email),
-                  ),
-                  onChanged: (_) => setState(() {}),
-                  onSubmitted: (_) => searchNearbyUsername(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: started &&
-                        usernameSearchController.text.trim().isNotEmpty
-                    ? searchNearbyUsername
-                    : null,
-                icon: const Icon(Icons.search),
-                label: const Text('ابحث'),
-              ),
-              if (hasSearchedUsername)
-                IconButton(
-                  tooltip: 'مسح البحث',
-                  onPressed: clearNearbyUsernameSearch,
-                  icon: const Icon(Icons.close),
-                ),
-            ],
-          ),
-        ),
-        if (!started)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text(
-              'ابدأ البحث عن الأجهزة أولاً حتى تتمكن من البحث باليوزر.',
-              style: TextStyle(color: muted, fontSize: 12),
-            ),
-          ),
-        Expanded(
-          child: ValueListenableBuilder<List<Device>>(
-            valueListenable: devices,
-            builder: (context, list, _) {
-              final others = list
-                  .where((d) => d.deviceName != ownDeviceName)
-                  .toList();
-              final visibleDevices = hasSearchedUsername
-                  ? others.where((device) =>
-                      displayUser(device.deviceName).toLowerCase() ==
-                      searchedUsername).toList()
-                  : others;
+        ValueListenableBuilder<List<Device>>(
+          valueListenable: devices,
+          builder: (context, list, _) {
+            final others = list
+                .where((device) => device.deviceName != ownDeviceName)
+                .toList();
 
-              if (visibleDevices.isEmpty) {
-                if (hasSearchedUsername) {
-                  return EmptyState(
-                    icon: Icons.person_search_outlined,
-                    title: 'ما لكينا هذا اليوزر قريب منك',
-                    subtitle:
-                        'تأكد من كتابة اليوزر، وأن الشخص فاتح QAREEB ومشغّل البحث بالقرب منك.',
-                  );
-                }
-                return const EmptyState(
+            if (others.isEmpty) {
+              return const Padding(
+                padding: EdgeInsets.only(top: 18),
+                child: EmptyState(
                   icon: Icons.people_outline,
                   title: 'بانتظار أشخاص قريبين',
                   subtitle:
-                      'افتح التطبيق على هاتف آخر وابدأ البحث في الهاتفين.',
-                );
-              }
-
-              return ListView.builder(
-                itemCount: visibleDevices.length,
-                itemBuilder: (context, index) {
-                  final device = visibleDevices[index];
-                  final connected =
-                      device.state == SessionState.connected;
-
-                  return Card(
-                    margin: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 6,
-                    ),
-                    child: ListTile(
-                      contentPadding: const EdgeInsets.all(12),
-                      leading: const CircleAvatar(
-                        radius: 27,
-                        backgroundColor: surface2,
-                        child: Icon(
-                          Icons.person,
-                          color: purpleLight,
-                          size: 27,
-                        ),
-                      ),
-                      title: Text(displayName(device.deviceName)),
-                      subtitle: Text(
-                        '@${displayUser(device.deviceName)}\n'
-                        '${connected ? "متصل بالقرب منك" : "جهاز قريب"}',
-                      ),
-                      isThreeLine: true,
-                      trailing: IconButton(
-                        onPressed: () => openChat(device),
-                        icon: const Icon(
-                          Icons.chat_bubble_outline,
-                          color: purpleLight,
-                        ),
-                      ),
-                      onTap: () => openChat(device),
-                    ),
-                  );
-                },
+                      'افتح QAREEB على هاتف آخر وابدأ البحث في الهاتفين.',
+                ),
               );
-            },
-          ),
+            }
+
+            return ListView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: others.length,
+              itemBuilder: (context, index) {
+                final device = others[index];
+                final connected =
+                    device.state == SessionState.connected;
+
+                return Card(
+                  margin: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 5,
+                  ),
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.all(12),
+                    leading: const CircleAvatar(
+                      radius: 25,
+                      backgroundColor: surface2,
+                      child: Icon(Icons.person, color: purpleLight),
+                    ),
+                    title: Text(displayName(device.deviceName)),
+                    subtitle: Text(
+                      '@${displayUser(device.deviceName)}\n'
+                      '${connected ? "متصل بالقرب منك" : "جهاز قريب"}',
+                    ),
+                    isThreeLine: true,
+                    trailing: IconButton(
+                      onPressed: () => openChat(device),
+                      icon: const Icon(
+                        Icons.chat_bubble_outline,
+                        color: purpleLight,
+                      ),
+                    ),
+                    onTap: () => openChat(device),
+                  ),
+                );
+              },
+            );
+          },
         ),
       ],
     );
