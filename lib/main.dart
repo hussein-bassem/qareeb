@@ -400,6 +400,9 @@ class _MainShellState extends State<MainShell> {
   final Map<String, ValueNotifier<List<String>>> conversations = {};
 
   final searchController = TextEditingController();
+  final usernameSearchController = TextEditingController();
+  String searchedUsername = '';
+  bool hasSearchedUsername = false;
 
   bool starting = false;
   bool started = false;
@@ -519,6 +522,7 @@ class _MainShellState extends State<MainShell> {
     service?.stopBrowsingForPeers();
     service?.stopAdvertisingPeer();
     searchController.dispose();
+    usernameSearchController.dispose();
     devices.dispose();
 
     for (final item in conversations.values) {
@@ -622,6 +626,26 @@ class _MainShellState extends State<MainShell> {
         });
       }
     }
+  }
+
+  void searchNearbyUsername() {
+    final username = usernameSearchController.text.trim().replaceFirst(
+      RegExp(r'^@'),
+      '',
+    ).toLowerCase();
+    if (!started || username.isEmpty) return;
+    setState(() {
+      searchedUsername = username;
+      hasSearchedUsername = true;
+    });
+  }
+
+  void clearNearbyUsernameSearch() {
+    usernameSearchController.clear();
+    setState(() {
+      searchedUsername = '';
+      hasSearchedUsername = false;
+    });
   }
 
   Future<void> refreshNearby() async {
@@ -1110,6 +1134,50 @@ class _MainShellState extends State<MainShell> {
             ),
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: usernameSearchController,
+                  enabled: started,
+                  textDirection: TextDirection.ltr,
+                  textCapitalization: TextCapitalization.none,
+                  decoration: const InputDecoration(
+                    hintText: 'اكتب يوزر الشخص القريب',
+                    prefixIcon: Icon(Icons.alternate_email),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) => searchNearbyUsername(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: started &&
+                        usernameSearchController.text.trim().isNotEmpty
+                    ? searchNearbyUsername
+                    : null,
+                icon: const Icon(Icons.search),
+                label: const Text('ابحث'),
+              ),
+              if (hasSearchedUsername)
+                IconButton(
+                  tooltip: 'مسح البحث',
+                  onPressed: clearNearbyUsernameSearch,
+                  icon: const Icon(Icons.close),
+                ),
+            ],
+          ),
+        ),
+        if (!started)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text(
+              'ابدأ البحث عن الأجهزة أولاً حتى تتمكن من البحث باليوزر.',
+              style: TextStyle(color: muted, fontSize: 12),
+            ),
+          ),
         Expanded(
           child: ValueListenableBuilder<List<Device>>(
             valueListenable: devices,
@@ -1117,8 +1185,21 @@ class _MainShellState extends State<MainShell> {
               final others = list
                   .where((d) => d.deviceName != ownDeviceName)
                   .toList();
+              final visibleDevices = hasSearchedUsername
+                  ? others.where((device) =>
+                      displayUser(device.deviceName).toLowerCase() ==
+                      searchedUsername).toList()
+                  : others;
 
-              if (others.isEmpty) {
+              if (visibleDevices.isEmpty) {
+                if (hasSearchedUsername) {
+                  return EmptyState(
+                    icon: Icons.person_search_outlined,
+                    title: 'ما لكينا هذا اليوزر قريب منك',
+                    subtitle:
+                        'تأكد من كتابة اليوزر، وأن الشخص فاتح QAREEB ومشغّل البحث بالقرب منك.',
+                  );
+                }
                 return const EmptyState(
                   icon: Icons.people_outline,
                   title: 'بانتظار أشخاص قريبين',
@@ -1128,9 +1209,9 @@ class _MainShellState extends State<MainShell> {
               }
 
               return ListView.builder(
-                itemCount: others.length,
+                itemCount: visibleDevices.length,
                 itemBuilder: (context, index) {
-                  final device = others[index];
+                  final device = visibleDevices[index];
                   final connected =
                       device.state == SessionState.connected;
 
