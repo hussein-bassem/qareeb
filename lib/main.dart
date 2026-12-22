@@ -9,6 +9,7 @@ import 'package:flutter_nearby_connections_plus/flutter_nearby_connections_plus.
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
 import 'notification_service.dart';
 
@@ -143,7 +144,6 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   final nameController = TextEditingController();
-  final userController = TextEditingController();
   final emailController = TextEditingController();
   final passwordController = TextEditingController();
 
@@ -215,11 +215,107 @@ class _LoginPageState extends State<LoginPage> {
     await widget.prefs.setString('qareeb_user', normalized);
   }
 
+  Future<String> _profileName(User account) async {
+    final currentName = account.displayName?.trim() ?? '';
+    if (currentName.isNotEmpty) return currentName;
+
+    final oldProfile = await FirebaseFirestore.instance
+        .collection('usernames')
+        .where('uid', isEqualTo: account.uid)
+        .limit(1)
+        .get();
+    if (oldProfile.docs.isNotEmpty) {
+      return (oldProfile.docs.first.data()['displayName'] ?? '').toString().trim();
+    }
+    return '';
+  }
+
+  Future<void> signInWithGoogle() async {
+    if (loading) return;
+    setState(() {
+      loading = true;
+      error = '';
+    });
+
+    try {
+      final googleSignIn = GoogleSignIn();
+      // عرض قائمة حسابات Google الموجودة على الجهاز في كل مرة.
+      await googleSignIn.signOut();
+      final googleUser = await googleSignIn.signIn();
+      if (googleUser == null) return;
+
+      final googleAuth = await googleUser.authentication;
+      if (googleAuth.idToken == null) {
+        throw Exception('GOOGLE_TOKEN_MISSING');
+      }
+
+      final googleCredential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+
+      final current = FirebaseAuth.instance.currentUser;
+      UserCredential result;
+      if (current != null && current.isAnonymous) {
+        // ربط Google بالحساب المجهول الحالي للمحافظة على UID.
+        result = await current.linkWithCredential(googleCredential);
+      } else {
+        result = await FirebaseAuth.instance.signInWithCredential(googleCredential);
+      }
+
+      final account = result.user;
+      if (account == null) throw Exception('AUTH_USER_NULL');
+
+      final savedUsername = await _findUsername(account);
+      var display = await _profileName(account);
+      if (display.isEmpty) {
+        display = googleUser.displayName?.trim().isNotEmpty == true
+            ? googleUser.displayName!.trim()
+            : googleUser.email.split('@').first;
+      }
+
+      await account.updateDisplayName(display);
+      await widget.prefs.setString('qareeb_name', display);
+      await widget.prefs.setString('qareeb_user', savedUsername);
+      await widget.prefs.setString('qareeb_email', googleUser.email);
+
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MainShell(
+            name: display,
+            user: savedUsername,
+            prefs: widget.prefs,
+          ),
+        ),
+      );
+    } on FirebaseAuthException catch (e) {
+      if (mounted) {
+        setState(() {
+          error = e.code == 'credential-already-in-use' ||
+                  e.code == 'account-exists-with-different-credential'
+              ? 'هذا حساب Google مرتبط بحساب QAREEB آخر. سجّل خروجك من الحساب الحالي ثم اختره.'
+              : authError(e);
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          error = e.toString().contains('GOOGLE_TOKEN_MISSING')
+              ? 'لم نستلم رمز Google. تأكد من إعدادات Google في Firebase.'
+              : 'تعذر تسجيل الدخول باستخدام Google. تأكد من الإنترنت وإعدادات Firebase.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
   Future<void> submit() async {
     final email = emailController.text.trim();
     final password = passwordController.text;
     final name = nameController.text.trim();
-    final username = userController.text.trim();
 
     if (email.isEmpty || !email.contains('@')) {
       setState(() => error = 'اكتب بريد إلكتروني صحيح.');
@@ -233,11 +329,6 @@ class _LoginPageState extends State<LoginPage> {
       setState(() => error = 'اكتب اسمك حتى يظهر للأشخاص القريبين.');
       return;
     }
-    if (!isLogin && username.isNotEmpty && !validUsername(username)) {
-      setState(() => error = 'اليوزر اختياري، وإذا كتبته لازم يكون 4 رموز أو أكثر ويبدأ وينتهي بحرف أو رقم.');
-      return;
-    }
-
     setState(() {
       loading = true;
       error = '';
@@ -274,26 +365,13 @@ class _LoginPageState extends State<LoginPage> {
       String savedUsername = await _findUsername(account);
 
       if (isLogin) {
-        final profile = await FirebaseFirestore.instance
-            .collection('usernames')
-            .where('uid', isEqualTo: account.uid)
-            .limit(1)
-            .get();
-        if (profile.docs.isNotEmpty) {
-          final data = profile.docs.first.data();
-          display = (data['displayName'] ?? '').toString();
-          if (savedUsername.isEmpty) {
-            savedUsername = (data['username'] ?? '').toString();
-          }
-        }
-      } else if (username.isNotEmpty) {
-        await _saveUsername(display, username, account);
-        savedUsername = username.toLowerCase();
+        display = await _profileName(account);
       }
 
       if (display.isEmpty) {
-        display = email.split('@').first;
+        display = account.displayName ?? email.split('@').first;
       }
+      if (display.isNotEmpty) await account.updateDisplayName(display);
       await widget.prefs.setString('qareeb_name', display);
       await widget.prefs.setString('qareeb_user', savedUsername);
       await widget.prefs.setString('qareeb_email', email);
@@ -329,7 +407,6 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void dispose() {
     nameController.dispose();
-    userController.dispose();
     emailController.dispose();
     passwordController.dispose();
     super.dispose();
@@ -356,25 +433,21 @@ class _LoginPageState extends State<LoginPage> {
                   const Text('قريب منك... حتى بدون إنترنت',
                       style: TextStyle(color: muted)),
                   const SizedBox(height: 35),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: loading ? null : signInWithGoogle,
+                      icon: const Icon(Icons.account_circle_outlined),
+                      label: const Text('المتابعة باستخدام Google'),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
                   if (!isLogin) ...[
                     TextField(
                       controller: nameController,
                       decoration: const InputDecoration(
                         labelText: 'اسمك',
                         prefixIcon: Icon(Icons.person_outline),
-                      ),
-                    ),
-                    const SizedBox(height: 15),
-                    TextField(
-                      controller: userController,
-                      textDirection: TextDirection.ltr,
-                      textCapitalization: TextCapitalization.none,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9._]')),
-                      ],
-                      decoration: const InputDecoration(
-                        labelText: 'اسم المستخدم (اختياري)',
-                        prefixIcon: Icon(Icons.alternate_email),
                       ),
                     ),
                     const SizedBox(height: 15),
@@ -431,7 +504,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 10),
                   const Text(
-                    'البريد مطلوب للدخول. اليوزر اختياري ويمكن إضافته لاحقاً من الإعدادات.',
+                    'تقدر تختار حساب Google الموجود بجهازك، أو تستخدم البريد وكلمة المرور. اليوزر غير مطلوب ويمكن إضافته لاحقاً من الإعدادات.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: muted, fontSize: 12),
                   ),
