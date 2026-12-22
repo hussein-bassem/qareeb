@@ -40,13 +40,12 @@ Future<void> main() async {
   final user = prefs.getString('qareeb_user')?.trim() ?? '';
 
   final valid = name.isNotEmpty &&
-      validUsername(user) &&
       FirebaseAuth.instance.currentUser != null;
 
   runApp(QareebApp(
     prefs: prefs,
     savedName: valid ? name : null,
-    savedUser: valid ? user : null,
+    savedUser: valid ? user : '',
   ));
 }
 
@@ -121,7 +120,7 @@ class QareebApp extends StatelessWidget {
           ),
         ),
       ),
-      home: savedName != null && savedUser != null
+      home: savedName != null
           ? MainShell(
               name: savedName!,
               user: savedUser!,
@@ -132,7 +131,7 @@ class QareebApp extends StatelessWidget {
   }
 }
 
-// تسجيل الحساب
+// تسجيل الدخول وإنشاء الحساب بالبريد الإلكتروني
 class LoginPage extends StatefulWidget {
   final SharedPreferences prefs;
 
@@ -145,19 +144,97 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   final nameController = TextEditingController();
   final userController = TextEditingController();
+  final emailController = TextEditingController();
+  final passwordController = TextEditingController();
 
   bool loading = false;
+  bool isLogin = true;
+  bool obscurePassword = true;
   String error = '';
 
-  Future<void> login() async {
-    final name = nameController.text.trim();
-    final user = userController.text.trim();
-    final normalized = user.toLowerCase();
+  String authError(Object e) {
+    if (e is FirebaseAuthException) {
+      switch (e.code) {
+        case 'email-already-in-use':
+          return 'هذا البريد مستخدم مسبقاً. سجّل الدخول بدلاً من إنشاء حساب جديد.';
+        case 'invalid-email':
+          return 'صيغة البريد الإلكتروني غير صحيحة.';
+        case 'weak-password':
+          return 'كلمة المرور ضعيفة. استخدم 6 أحرف أو أكثر.';
+        case 'user-not-found':
+        case 'wrong-password':
+        case 'invalid-credential':
+          return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+        case 'too-many-requests':
+          return 'محاولات كثيرة. انتظر قليلاً ثم حاول مرة ثانية.';
+        case 'credential-already-in-use':
+          return 'هذا البريد مرتبط بحساب آخر.';
+        case 'provider-already-linked':
+          return 'هذا الحساب مرتبط بالبريد الإلكتروني مسبقاً.';
+        case 'network-request-failed':
+          return 'تعذر الاتصال بالإنترنت. تحقق من الاتصال وحاول ثانية.';
+      }
+    }
+    return 'تعذر إكمال العملية. تحقق من البيانات والإنترنت وحاول مرة ثانية.';
+  }
 
-    if (name.isEmpty || !validUsername(user)) {
-      setState(() {
-        error = 'اكتب الاسم ويوزر صحيح من 4 رموز على الأقل.';
-      });
+  Future<String> _findUsername(User account) async {
+    final result = await FirebaseFirestore.instance
+        .collection('usernames')
+        .where('uid', isEqualTo: account.uid)
+        .limit(1)
+        .get();
+    if (result.docs.isNotEmpty) {
+      return (result.docs.first.data()['username'] ?? '').toString();
+    }
+    return '';
+  }
+
+  Future<void> _saveUsername(String name, String username, User account) async {
+    final normalized = username.trim().toLowerCase();
+    if (normalized.isEmpty) {
+      await widget.prefs.setString('qareeb_user', '');
+      return;
+    }
+    if (!validUsername(normalized)) {
+      throw Exception('INVALID_USERNAME');
+    }
+    final ref = FirebaseFirestore.instance.collection('usernames').doc(normalized);
+    await FirebaseFirestore.instance.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      if (snap.exists && snap.data()?['uid'] != account.uid) {
+        throw Exception('USERNAME_TAKEN');
+      }
+      tx.set(ref, {
+        'uid': account.uid,
+        'username': normalized,
+        'displayName': name,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    });
+    await widget.prefs.setString('qareeb_user', normalized);
+  }
+
+  Future<void> submit() async {
+    final email = emailController.text.trim();
+    final password = passwordController.text;
+    final name = nameController.text.trim();
+    final username = userController.text.trim();
+
+    if (email.isEmpty || !email.contains('@')) {
+      setState(() => error = 'اكتب بريد إلكتروني صحيح.');
+      return;
+    }
+    if (password.length < 6) {
+      setState(() => error = 'كلمة المرور لازم تكون 6 أحرف أو أكثر.');
+      return;
+    }
+    if (!isLogin && name.isEmpty) {
+      setState(() => error = 'اكتب اسمك حتى يظهر للأشخاص القريبين.');
+      return;
+    }
+    if (!isLogin && username.isNotEmpty && !validUsername(username)) {
+      setState(() => error = 'اليوزر اختياري، وإذا كتبته لازم يكون 4 رموز أو أكثر ويبدأ وينتهي بحرف أو رقم.');
       return;
     }
 
@@ -167,51 +244,67 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     try {
-      User? account = FirebaseAuth.instance.currentUser;
+      UserCredential credential;
+      final current = FirebaseAuth.instance.currentUser;
 
-      if (account == null) {
-        final result =
-            await FirebaseAuth.instance.signInAnonymously();
-        account = result.user;
-      }
-
-      if (account == null) {
-        throw Exception('تعذر إنشاء الحساب');
-      }
-
-      final ref = FirebaseFirestore.instance
-          .collection('usernames')
-          .doc(normalized);
-
-      await FirebaseFirestore.instance.runTransaction((tx) async {
-        final snapshot = await tx.get(ref);
-
-        if (snapshot.exists) {
-          if (snapshot.data()?['uid'] != account!.uid) {
-            throw Exception('USERNAME_TAKEN');
-          }
-          return;
+      if (isLogin) {
+        credential = await FirebaseAuth.instance.signInWithEmailAndPassword(
+          email: email,
+          password: password,
+        );
+      } else {
+        final authCredential = EmailAuthProvider.credential(
+          email: email,
+          password: password,
+        );
+        if (current != null && current.isAnonymous) {
+          credential = await current.linkWithCredential(authCredential);
+        } else {
+          credential = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+            email: email,
+            password: password,
+          );
         }
+      }
 
-        tx.set(ref, {
-          'uid': account!.uid,
-          'username': normalized,
-          'displayName': name,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      });
+      final account = credential.user;
+      if (account == null) throw Exception('AUTH_USER_NULL');
 
-      await widget.prefs.setString('qareeb_name', name);
-      await widget.prefs.setString('qareeb_user', user);
+      String display = isLogin ? '' : name;
+      String savedUsername = await _findUsername(account);
+
+      if (isLogin) {
+        final profile = await FirebaseFirestore.instance
+            .collection('usernames')
+            .where('uid', isEqualTo: account.uid)
+            .limit(1)
+            .get();
+        if (profile.docs.isNotEmpty) {
+          final data = profile.docs.first.data();
+          display = (data['displayName'] ?? '').toString();
+          if (savedUsername.isEmpty) {
+            savedUsername = (data['username'] ?? '').toString();
+          }
+        }
+      } else if (username.isNotEmpty) {
+        await _saveUsername(display, username, account);
+        savedUsername = username.toLowerCase();
+      }
+
+      if (display.isEmpty) {
+        display = email.split('@').first;
+      }
+      await widget.prefs.setString('qareeb_name', display);
+      await widget.prefs.setString('qareeb_user', savedUsername);
+      await widget.prefs.setString('qareeb_email', email);
 
       if (!mounted) return;
-
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
           builder: (_) => MainShell(
-            name: name,
-            user: user,
+            name: display,
+            user: savedUsername,
             prefs: widget.prefs,
           ),
         ),
@@ -219,9 +312,13 @@ class _LoginPageState extends State<LoginPage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          error = e.toString().contains('USERNAME_TAKEN')
-              ? 'هذا اليوزر محجوز، جرّب يوزراً آخر.'
-              : 'تعذر التسجيل. تأكد من الإنترنت وحاول مرة ثانية.';
+          if (e.toString().contains('USERNAME_TAKEN')) {
+            error = 'هذا اليوزر محجوز، جرّب يوزراً آخر.';
+          } else if (e.toString().contains('INVALID_USERNAME')) {
+            error = 'صيغة اليوزر غير صحيحة.';
+          } else {
+            error = authError(e);
+          }
         });
       }
     } finally {
@@ -233,6 +330,8 @@ class _LoginPageState extends State<LoginPage> {
   void dispose() {
     nameController.dispose();
     userController.dispose();
+    emailController.dispose();
+    passwordController.dispose();
     super.dispose();
   }
 
@@ -251,60 +350,88 @@ class _LoginPageState extends State<LoginPage> {
                   const SizedBox(height: 24),
                   const Text(
                     'أهلاً بك في QAREEB',
-                    style: TextStyle(
-                      fontSize: 27,
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: TextStyle(fontSize: 27, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
-                    'قريب منك... حتى بدون إنترنت',
-                    style: TextStyle(color: muted),
-                  ),
+                  const Text('قريب منك... حتى بدون إنترنت',
+                      style: TextStyle(color: muted)),
                   const SizedBox(height: 35),
+                  if (!isLogin) ...[
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(
+                        labelText: 'اسمك',
+                        prefixIcon: Icon(Icons.person_outline),
+                      ),
+                    ),
+                    const SizedBox(height: 15),
+                    TextField(
+                      controller: userController,
+                      textDirection: TextDirection.ltr,
+                      textCapitalization: TextCapitalization.none,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9._]')),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: 'اسم المستخدم (اختياري)',
+                        prefixIcon: Icon(Icons.alternate_email),
+                      ),
+                    ),
+                    const SizedBox(height: 15),
+                  ],
                   TextField(
-                    controller: nameController,
+                    controller: emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    textDirection: TextDirection.ltr,
+                    autocorrect: false,
                     decoration: const InputDecoration(
-                      labelText: 'اسمك',
-                      prefixIcon: Icon(Icons.person_outline),
+                      labelText: 'البريد الإلكتروني',
+                      prefixIcon: Icon(Icons.email_outlined),
                     ),
                   ),
                   const SizedBox(height: 15),
                   TextField(
-                    controller: userController,
+                    controller: passwordController,
+                    obscureText: obscurePassword,
                     textDirection: TextDirection.ltr,
-                    textCapitalization: TextCapitalization.none,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.allow(
-                        RegExp(r'[A-Za-z0-9._]'),
+                    decoration: InputDecoration(
+                      labelText: 'كلمة المرور',
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      suffixIcon: IconButton(
+                        onPressed: () => setState(() => obscurePassword = !obscurePassword),
+                        icon: Icon(obscurePassword ? Icons.visibility : Icons.visibility_off),
                       ),
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: 'اسم المستخدم',
-                      prefixIcon: Icon(Icons.alternate_email),
                     ),
                   ),
                   if (error.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    Text(
-                      error,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.redAccent),
-                    ),
+                    Text(error, textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.redAccent)),
                   ],
                   const SizedBox(height: 22),
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton(
-                      onPressed: loading ? null : login,
-                      child: Text(
-                        loading ? 'جاري التسجيل...' : 'إنشاء الحساب والدخول',
-                      ),
+                      onPressed: loading ? null : submit,
+                      child: Text(loading
+                          ? 'يرجى الانتظار...'
+                          : isLogin ? 'تسجيل الدخول' : 'إنشاء الحساب'),
                     ),
                   ),
-                  const SizedBox(height: 15),
+                  TextButton(
+                    onPressed: loading
+                        ? null
+                        : () => setState(() {
+                              isLogin = !isLogin;
+                              error = '';
+                            }),
+                    child: Text(isLogin
+                        ? 'ما عندك حساب؟ أنشئ حساباً جديداً'
+                        : 'عندك حساب؟ سجّل الدخول'),
+                  ),
+                  const SizedBox(height: 10),
                   const Text(
-                    'حجز اليوزر يحتاج الإنترنت. المحادثات القريبة تستخدم الاتصال المباشر.',
+                    'البريد مطلوب للدخول. اليوزر اختياري ويمكن إضافته لاحقاً من الإعدادات.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: muted, fontSize: 12),
                   ),
@@ -389,6 +516,13 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int selected = 0;
+  late String currentUsername;
+
+  @override
+  void initState() {
+    super.initState();
+    currentUsername = widget.user;
+  }
 
   NearbyService? service;
   StreamSubscription? stateSubscription;
@@ -408,7 +542,9 @@ class _MainShellState extends State<MainShell> {
   bool started = false;
   String status = 'ابدأ البحث لاكتشاف الأجهزة القريبة';
 
-  String get ownDeviceName => '${widget.name} (@${widget.user})';
+  String get ownDeviceName => currentUsername.isEmpty
+      ? widget.name
+      : '${widget.name} (@$currentUsername)';
 
   String _conversationKey(String id) => 'qareeb_chat_$id';
 
@@ -717,18 +853,196 @@ class _MainShellState extends State<MainShell> {
   }
 
   Future<void> logout() async {
+    final account = FirebaseAuth.instance.currentUser;
+    if (account != null && account.isAnonymous) {
+      showInfo(
+        context,
+        'اربط حسابك أولاً',
+        'حسابك الحالي ما زال بدون بريد إلكتروني. إذا سجلت خروجاً قد تفقد إمكانية الرجوع إلى هذا الحساب ومحادثاته. اربط البريد من خيار (ربط البريد الإلكتروني) أولاً.',
+      );
+      return;
+    }
+    await FirebaseAuth.instance.signOut();
     await widget.prefs.remove('qareeb_name');
     await widget.prefs.remove('qareeb_user');
+    await widget.prefs.remove('qareeb_email');
 
     if (!mounted) return;
-
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute(
-        builder: (_) => LoginPage(prefs: widget.prefs),
-      ),
+      MaterialPageRoute(builder: (_) => LoginPage(prefs: widget.prefs)),
       (_) => false,
     );
+  }
+
+  Future<void> editUsername() async {
+    final controller = TextEditingController(text: currentUsername);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('تغيير اسم المستخدم'),
+        content: TextField(
+          controller: controller,
+          textDirection: TextDirection.ltr,
+          textCapitalization: TextCapitalization.none,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9._]')),
+          ],
+          decoration: const InputDecoration(
+            labelText: 'اسم المستخدم',
+            hintText: 'مثال: qareeb123',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result == null) return;
+    final username = result.trim().toLowerCase();
+    if (!validUsername(username)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('اليوزر لازم يكون 4 رموز أو أكثر، ويبدأ وينتهي بحرف أو رقم.')),
+        );
+      }
+      return;
+    }
+
+    final account = FirebaseAuth.instance.currentUser;
+    if (account == null) return;
+    final db = FirebaseFirestore.instance;
+    final newRef = db.collection('usernames').doc(username);
+    final oldUsername = currentUsername.toLowerCase();
+    final oldRef = oldUsername.isEmpty
+        ? null
+        : db.collection('usernames').doc(oldUsername);
+
+    try {
+      await db.runTransaction((tx) async {
+        final newSnap = await tx.get(newRef);
+        DocumentSnapshot<Map<String, dynamic>>? oldSnap;
+        if (oldRef != null && oldUsername != username) {
+          oldSnap = await tx.get(oldRef);
+        }
+        if (newSnap.exists && newSnap.data()?['uid'] != account.uid) {
+          throw Exception('USERNAME_TAKEN');
+        }
+        if (oldRef != null && oldUsername != username &&
+            oldSnap != null && oldSnap.exists &&
+            oldSnap.data()?['uid'] == account.uid) {
+          tx.delete(oldRef);
+        }
+        tx.set(newRef, {
+          'uid': account.uid,
+          'username': username,
+          'displayName': widget.name,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      });
+
+      await widget.prefs.setString('qareeb_user', username);
+      if (!mounted) return;
+      setState(() => currentUsername = username);
+      if (started) {
+        await service?.stopAdvertisingPeer();
+        await service?.startAdvertisingPeer(deviceName: ownDeviceName);
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم تحديث اليوزر بنجاح.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        final message = e.toString().contains('USERNAME_TAKEN')
+            ? 'هذا اليوزر مستخدم من شخص آخر.'
+            : 'تعذر تحديث اليوزر. تحقق من الإنترنت وحاول ثانية.';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+  }
+
+  Future<void> linkEmail() async {
+    final emailController = TextEditingController();
+    final passwordController = TextEditingController();
+    final result = await showDialog<List<String>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('ربط البريد الإلكتروني'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('اربط حسابك الحالي حتى تحتفظ بنفس الحساب واليوزر. المحادثات الحالية مخزنة على هذا الجهاز.'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: emailController,
+              keyboardType: TextInputType.emailAddress,
+              textDirection: TextDirection.ltr,
+              decoration: const InputDecoration(labelText: 'البريد الإلكتروني'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: passwordController,
+              obscureText: true,
+              textDirection: TextDirection.ltr,
+              decoration: const InputDecoration(labelText: 'كلمة المرور (6 أحرف أو أكثر)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, [
+              emailController.text.trim(),
+              passwordController.text,
+            ]),
+            child: const Text('ربط الحساب'),
+          ),
+        ],
+      ),
+    );
+    emailController.dispose();
+    passwordController.dispose();
+    if (result == null) return;
+
+    final account = FirebaseAuth.instance.currentUser;
+    if (account == null) return;
+    try {
+      await account.linkWithCredential(EmailAuthProvider.credential(
+        email: result[0],
+        password: result[1],
+      ));
+      await widget.prefs.setString('qareeb_email', result[0]);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم ربط البريد بحسابك. احتفظ ببريدك وكلمة المرور لتسجيل الدخول لاحقاً.')),
+        );
+        setState(() {});
+      }
+    } on FirebaseAuthException catch (e) {
+      if (mounted) {
+        final msg = e.code == 'email-already-in-use'
+            ? 'هذا البريد مرتبط بحساب آخر.'
+            : e.code == 'weak-password'
+                ? 'كلمة المرور لازم تكون 6 أحرف أو أكثر.'
+                : e.code == 'invalid-email'
+                    ? 'صيغة البريد غير صحيحة.'
+                    : 'تعذر ربط البريد: ${e.message ?? e.code}';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    }
   }
 
   @override
@@ -889,7 +1203,7 @@ class _MainShellState extends State<MainShell> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '@${widget.user}',
+                  currentUsername.isEmpty ? 'لم تحدد يوزر بعد' : '@$currentUsername',
                   textDirection: TextDirection.ltr,
                   style: const TextStyle(color: Colors.white70),
                 ),
@@ -1276,7 +1590,7 @@ class _MainShellState extends State<MainShell> {
               ),
               const SizedBox(height: 5),
               Text(
-                '@${widget.user}',
+                currentUsername.isEmpty ? 'لم تحدد يوزر بعد' : '@$currentUsername',
                 textDirection: TextDirection.ltr,
                 style: const TextStyle(color: muted),
               ),
@@ -1284,6 +1598,30 @@ class _MainShellState extends State<MainShell> {
           ),
         ),
         const SizedBox(height: 25),
+        SettingsTile(
+          icon: Icons.alternate_email,
+          title: 'اسم المستخدم',
+          subtitle: currentUsername.isEmpty
+              ? 'لم تحدد يوزر بعد — اضغط لإضافته'
+              : '@$currentUsername — اضغط للتغيير',
+          onTap: editUsername,
+        ),
+        SettingsTile(
+          icon: Icons.email_outlined,
+          title: FirebaseAuth.instance.currentUser?.isAnonymous == true
+              ? 'ربط البريد الإلكتروني'
+              : 'البريد الإلكتروني',
+          subtitle: FirebaseAuth.instance.currentUser?.isAnonymous == true
+              ? 'اربط حسابك الحالي حتى لا تفقد الوصول إليه'
+              : (FirebaseAuth.instance.currentUser?.email ?? 'حسابك مرتبط بالبريد'),
+          onTap: FirebaseAuth.instance.currentUser?.isAnonymous == true
+              ? linkEmail
+              : () => showInfo(
+                    context,
+                    'البريد الإلكتروني',
+                    FirebaseAuth.instance.currentUser?.email ?? 'لا يوجد بريد مسجل.',
+                  ),
+        ),
         SettingsTile(
           icon: Icons.notifications_outlined,
           title: 'الإشعارات',
