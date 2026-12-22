@@ -2,6 +2,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:device_info_plus/device_info_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -853,6 +856,25 @@ class _MainShellState extends State<MainShell> {
     super.dispose();
   }
 
+  Future<void> requestWifiDirectPermissions() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+
+    final androidInfo = await DeviceInfoPlugin().androidInfo;
+    final PermissionStatus permissionStatus;
+
+    if (androidInfo.version.sdkInt >= 33) {
+      permissionStatus = await Permission.nearbyWifiDevices.request();
+    } else {
+      permissionStatus = await Permission.locationWhenInUse.request();
+    }
+
+    if (!permissionStatus.isGranted) {
+      throw Exception(
+        'لازم تسمح بصلاحية الأجهزة القريبة عبر Wi‑Fi حتى يشتغل الاتصال المباشر.',
+      );
+    }
+  }
+
   Future<void> startNearby() async {
     if (starting || started) return;
 
@@ -862,6 +884,8 @@ class _MainShellState extends State<MainShell> {
     });
 
     try {
+      await requestWifiDirectPermissions();
+
       final nearby = NearbyService();
       service = nearby;
 
