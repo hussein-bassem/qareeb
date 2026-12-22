@@ -1175,23 +1175,6 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  void showInfo(String title, String message) {
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: surface,
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('حسناً'),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget accountPage() {
     return ListView(
       padding: const EdgeInsets.only(bottom: 25),
@@ -1238,7 +1221,7 @@ class _MainShellState extends State<MainShell> {
           icon: Icons.privacy_tip_outlined,
           title: 'الخصوصية',
           subtitle: 'إعدادات الخصوصية',
-          onTap: () => showInfo('الخصوصية',
+          onTap: () => showInfo(context, 'الخصوصية',
               'خيارات الخصوصية الإضافية قيد التطوير.'),
         ),
         SettingsTile(
@@ -1246,6 +1229,7 @@ class _MainShellState extends State<MainShell> {
           title: 'المظهر',
           subtitle: 'واجهة QAREEB الداكنة',
           onTap: () => showInfo(
+            context,
             'المظهر',
             'خيارات تخصيص الألوان قيد التطوير.',
           ),
@@ -1255,6 +1239,7 @@ class _MainShellState extends State<MainShell> {
           title: 'حول QAREEB',
           subtitle: 'نسخة تجريبية',
           onTap: () => showInfo(
+            context,
             'حول QAREEB',
             'تطبيق للتواصل القريب بين الأجهزة.',
           ),
@@ -1479,10 +1464,8 @@ class _ChatPageState extends State<ChatPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(widget.name),
-              Text(
-                '@${widget.username}',
-                style: const TextStyle(fontSize: 11, color: muted),
-              ),
+              Text('@${widget.username}',
+                  style: const TextStyle(fontSize: 11, color: muted)),
             ],
           ),
         ),
@@ -1490,7 +1473,7 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             ValueListenableBuilder<List<Device>>(
               valueListenable: deviceFallback,
-              builder: (context, devices, child) {
+              builder: (context, _, __) {
                 final connected =
                     widget.currentDevice().state == SessionState.connected;
                 return Container(
@@ -1500,10 +1483,8 @@ class _ChatPageState extends State<ChatPage> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(
-                        connected ? Icons.wifi : Icons.wifi_off,
-                        color: purpleLight,
-                      ),
+                      Icon(connected ? Icons.wifi : Icons.wifi_off,
+                          color: purpleLight),
                       const SizedBox(width: 8),
                       Text(connected ? 'متصل بالقرب منك' : 'غير متصل'),
                       if (!connected)
@@ -1519,45 +1500,40 @@ class _ChatPageState extends State<ChatPage> {
             Expanded(
               child: ValueListenableBuilder<List<String>>(
                 valueListenable: widget.messages,
-                builder: (context, rawMessages, child) {
-                  final chatMessages = rawMessages.map((raw) {
+                builder: (context, rawMessages, _) {
+                  final messages = rawMessages.map((raw) {
                     final parsed = _decodeLocalMessage(raw);
                     if (parsed != null) return parsed;
                     final mine = raw.startsWith('أنت:');
                     return QareebChatMessage(
                       id: 'legacy-${raw.hashCode}',
-                      text: raw
-                          .replaceFirst('أنت: ', '')
+                      text: raw.replaceFirst('أنت: ', '')
                           .replaceFirst('الطرف الآخر: ', ''),
                       mine: mine,
                       timestamp: 0,
                     );
                   }).toList();
-
-                  if (chatMessages.isEmpty) {
+                  if (messages.isEmpty) {
                     return const EmptyState(
                       icon: Icons.waving_hand_outlined,
                       title: 'ابدأ المحادثة',
                       subtitle: 'أرسل أول رسالة إلى الشخص القريب.',
                     );
                   }
-
                   return ListView.builder(
                     padding: const EdgeInsets.all(14),
-                    itemCount: chatMessages.length,
+                    itemCount: messages.length,
                     itemBuilder: (context, index) {
-                      final message = chatMessages[index];
+                      final message = messages[index];
                       QareebChatMessage? reply;
-
                       if (message.replyTo != null) {
-                        for (final candidate in chatMessages) {
+                        for (final candidate in messages) {
                           if (candidate.id == message.replyTo) {
                             reply = candidate;
                             break;
                           }
                         }
                       }
-
                       return Align(
                         alignment: message.mine
                             ? Alignment.centerLeft
@@ -1585,28 +1561,45 @@ class _ChatPageState extends State<ChatPage> {
                                       color: Colors.black12,
                                       borderRadius: BorderRadius.circular(8),
                                     ),
-                                    child: Text(
-                                      'رد على: ${reply.text}',
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: purpleLight,
-                                        fontSize: 12,
-                                      ),
-                                    ),
+                                    child: Text('رد على: ${reply.text}',
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            color: purpleLight, fontSize: 12)),
                                   ),
                                 Text(message.text),
                                 if (message.edited)
                                   const Padding(
                                     padding: EdgeInsets.only(top: 4),
-                                    child: Text(
-                                      'تم التعديل',
-                                      style: TextStyle(
-                                        color: muted,
-                                        fontSize: 10,
-                                      ),
-                                    ),
+                                    child: Text('تم التعديل',
+                                        style: TextStyle(
+                                            color: muted, fontSize: 10)),
                                   ),
                               ],
                             ),
                           ),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+            if (replyToId != null)
+              Container(
+                margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+                padding: const EdgeInsets.all(8),
+                color: surface2,
+                child: Row(
+                  children: [
+                    const Expanded(child: Text('جاري الرد على رسالة')),
+                    IconButton(
+                      onPressed: () => setState(() => replyToId = null),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+              ),
+            SafeArea(
+              child: Padding(
+         
