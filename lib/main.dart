@@ -2,10 +2,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:device_info_plus/device_info_plus.dart';
-import 'package:permission_handler/permission_handler.dart';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,7 +10,6 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:onesignal_flutter/onesignal_flutter.dart';
 
 import 'notification_service.dart';
 
@@ -25,50 +20,6 @@ const Color surface = Color(0xFF1D1728);
 const Color surface2 = Color(0xFF292039);
 const Color textColor = Color(0xFFF4EFFB);
 const Color muted = Color(0xFFB9ADC9);
-
-// ضع هنا App ID الحقيقي من لوحة OneSignal.
-// اترك القيمة كما هي مؤقتاً إذا لم تنشئ تطبيق QAREEB في OneSignal بعد.
-const String oneSignalAppId = 'ed5f430f-03c9-4f6f-97fb-cfd0a588c70b';
-
-bool get oneSignalConfigured =>
-    oneSignalAppId.isNotEmpty &&
-    oneSignalAppId != 'PUT_YOUR_ONESIGNAL_APP_ID_HERE';
-
-Future<void> initializeQareebPush(User? account) async {
-  if (!oneSignalConfigured) {
-    debugPrint('QAREEB: ضع OneSignal App ID لتفعيل الإشعارات البعيدة.');
-    return;
-  }
-
-  try {
-    await OneSignal.initialize(oneSignalAppId);
-    if (account != null) {
-      await OneSignal.login(account.uid);
-    }
-    await OneSignal.Notifications.requestPermission(true);
-  } catch (e) {
-    // لا نوقف تشغيل التطبيق إذا تعذر تهيئة خدمة الإشعارات.
-    debugPrint('QAREEB OneSignal initialization error: $e');
-  }
-}
-
-Future<void> linkQareebPushUser(String uid) async {
-  if (!oneSignalConfigured || uid.isEmpty) return;
-  try {
-    await OneSignal.login(uid);
-  } catch (e) {
-    debugPrint('QAREEB OneSignal login error: $e');
-  }
-}
-
-Future<void> logoutQareebPushUser() async {
-  if (!oneSignalConfigured) return;
-  try {
-    await OneSignal.logout();
-  } catch (e) {
-    debugPrint('QAREEB OneSignal logout error: $e');
-  }
-}
 
 final ValueNotifier<List<Device>> deviceFallback =
     ValueNotifier<List<Device>>([]);
@@ -82,7 +33,6 @@ bool validUsername(String value) {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
-  await initializeQareebPush(FirebaseAuth.instance.currentUser);
 
   final prefs = await SharedPreferences.getInstance();
   await QareebNotifications.initialize(prefs);
@@ -330,7 +280,6 @@ class _LoginPageState extends State<LoginPage> {
       if (account == null) {
         throw Exception('FIREBASE_USER_MISSING');
       }
-      await linkQareebPushUser(account.uid);
 
       final savedUsername = await _findUsername(account);
       var display = await _profileName(account);
@@ -469,7 +418,6 @@ class _LoginPageState extends State<LoginPage> {
 
       final account = credential.user;
       if (account == null) throw Exception('AUTH_USER_NULL');
-      await linkQareebPushUser(account.uid);
 
       String display = isLogin ? '' : name;
       String savedUsername = await _findUsername(account);
@@ -718,13 +666,8 @@ class _MainShellState extends State<MainShell> {
 
   final searchController = TextEditingController();
   final usernameSearchController = TextEditingController();
-  final globalUsernameController = TextEditingController();
   String searchedUsername = '';
   bool hasSearchedUsername = false;
-
-  bool globalSearchLoading = false;
-  Map<String, dynamic>? globalSearchResult;
-  String globalSearchError = '';
 
   bool starting = false;
   bool started = false;
@@ -847,7 +790,6 @@ class _MainShellState extends State<MainShell> {
     service?.stopAdvertisingPeer();
     searchController.dispose();
     usernameSearchController.dispose();
-    globalUsernameController.dispose();
     devices.dispose();
 
     for (final item in conversations.values) {
@@ -855,25 +797,6 @@ class _MainShellState extends State<MainShell> {
     }
 
     super.dispose();
-  }
-
-  Future<void> requestWifiDirectPermissions() async {
-    if (defaultTargetPlatform != TargetPlatform.android) return;
-
-    final androidInfo = await DeviceInfoPlugin().androidInfo;
-    final PermissionStatus permissionStatus;
-
-    if (androidInfo.version.sdkInt >= 33) {
-      permissionStatus = await Permission.nearbyWifiDevices.request();
-    } else {
-      permissionStatus = await Permission.locationWhenInUse.request();
-    }
-
-    if (!permissionStatus.isGranted) {
-      throw Exception(
-        'لازم تسمح بصلاحية الأجهزة القريبة عبر Wi‑Fi حتى يشتغل الاتصال المباشر.',
-      );
-    }
   }
 
   Future<void> startNearby() async {
@@ -885,8 +808,6 @@ class _MainShellState extends State<MainShell> {
     });
 
     try {
-      await requestWifiDirectPermissions();
-
       final nearby = NearbyService();
       service = nearby;
 
@@ -942,7 +863,7 @@ class _MainShellState extends State<MainShell> {
       await nearby.init(
         serviceType: 'qareebchat',
         deviceName: ownDeviceName,
-        strategy: Strategy.Wi_Fi_P2P,
+        strategy: Strategy.P2P_CLUSTER,
         callback: (running) async {
           if (!running) return;
 
@@ -971,199 +892,6 @@ class _MainShellState extends State<MainShell> {
           status = 'تعذر تشغيل البحث: $e';
         });
       }
-    }
-  }
-
-  Future<void> searchGlobalUsername() async {
-    final username = globalUsernameController.text
-        .trim()
-        .replaceFirst(RegExp(r'^@'), '')
-        .toLowerCase();
-
-    if (username.isEmpty) {
-      setState(() {
-        globalSearchResult = null;
-        globalSearchError = 'اكتب اليوزر أولاً.';
-      });
-      return;
-    }
-
-    if (!validUsername(username)) {
-      setState(() {
-        globalSearchResult = null;
-        globalSearchError = 'صيغة اليوزر غير صحيحة.';
-      });
-      return;
-    }
-
-    setState(() {
-      globalSearchLoading = true;
-      globalSearchResult = null;
-      globalSearchError = '';
-    });
-
-    try {
-      final snapshot = await FirebaseFirestore.instance
-          .collection('usernames')
-          .doc(username)
-          .get();
-
-      if (!mounted) return;
-
-      if (!snapshot.exists) {
-        setState(() {
-          globalSearchError = 'ما لقينا حساب بهذا اليوزر.';
-        });
-        return;
-      }
-
-      final data = snapshot.data() ?? <String, dynamic>{};
-      final uid = (data['uid'] ?? '').toString();
-      if (uid.isEmpty) {
-        setState(() {
-          globalSearchError = 'بيانات هذا الحساب غير مكتملة.';
-        });
-        return;
-      }
-
-      if (uid == FirebaseAuth.instance.currentUser?.uid) {
-        setState(() {
-          globalSearchError = 'هذا يوزرك أنت.';
-        });
-        return;
-      }
-
-      setState(() {
-        globalSearchResult = {
-          'uid': uid,
-          'username': (data['username'] ?? username).toString(),
-          'displayName': (data['displayName'] ?? 'مستخدم QAREEB').toString(),
-        };
-      });
-    } on FirebaseException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        globalSearchError = e.code == 'permission-denied'
-            ? 'ما عدنا صلاحية للبحث. تحقق من قواعد Firestore.'
-            : 'تعذر البحث حالياً. تحقق من الإنترنت وحاول ثانية.';
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        globalSearchError = 'حدث خطأ أثناء البحث. حاول مرة ثانية.';
-      });
-    } finally {
-      if (mounted) setState(() => globalSearchLoading = false);
-    }
-  }
-
-
-  String _onlineConversationId(String otherUid) {
-    final myUid = FirebaseAuth.instance.currentUser!.uid;
-    final ids = [myUid, otherUid]..sort();
-    return base64Url.encode(utf8.encode('${ids[0]}|${ids[1]}'))
-        .replaceAll('=', '');
-  }
-
-  Future<void> openOnlineChat(Map<String, dynamic> profile) async {
-    final account = FirebaseAuth.instance.currentUser;
-    if (account == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('سجّل الدخول أولاً حتى تراسل الآخرين.')),
-      );
-      return;
-    }
-
-    final otherUid = (profile['uid'] ?? '').toString();
-    if (otherUid.isEmpty || otherUid == account.uid) return;
-
-    final conversationId = _onlineConversationId(otherUid);
-    final conversationRef = FirebaseFirestore.instance
-        .collection('conversations')
-        .doc(conversationId);
-
-    try {
-      final existing = await conversationRef.get();
-      if (!existing.exists) {
-        await conversationRef.set({
-          'participants': [account.uid, otherUid],
-          'createdAt': FieldValue.serverTimestamp(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-      }
-
-      if (!mounted) return;
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => OnlineChatPage(
-            conversationId: conversationId,
-            otherUid: otherUid,
-            otherName: (profile['displayName'] ?? 'مستخدم QAREEB').toString(),
-            otherUsername: (profile['username'] ?? '').toString(),
-            myName: widget.name,
-          ),
-        ),
-      );
-    } on FirebaseException catch (e) {
-      if (!mounted) return;
-      final message = e.code == 'permission-denied'
-          ? 'قواعد Firestore لا تسمح بفتح المحادثة. حدّث القواعد بالملف المرفق.'
-          : 'تعذر فتح المحادثة. تحقق من الإنترنت وحاول مرة ثانية.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تعذر فتح المحادثة: $e')),
-      );
-    }
-  }
-
-  Future<void> sendFollowRequest(Map<String, dynamic> profile) async {
-    final account = FirebaseAuth.instance.currentUser;
-    if (account == null) return;
-
-    final recipientUid = (profile['uid'] ?? '').toString();
-    if (recipientUid.isEmpty || recipientUid == account.uid) return;
-
-    final requestId = '${recipientUid}_${account.uid}';
-    final requestRef = FirebaseFirestore.instance
-        .collection('followRequests')
-        .doc(requestId);
-
-    try {
-      final existing = await requestRef.get();
-      if (existing.exists) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('سبق وأرسلت طلب متابعة لهذا الحساب.')),
-        );
-        return;
-      }
-
-      await requestRef.set({
-        'senderUid': account.uid,
-        'recipientUid': recipientUid,
-        'senderUsername': currentUsername,
-        'senderName': widget.name,
-        'status': 'pending',
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم إرسال طلب المتابعة.')),
-      );
-    } on FirebaseException catch (e) {
-      if (!mounted) return;
-      final message = e.code == 'permission-denied'
-          ? 'قواعد Firestore ما تسمح بطلبات المتابعة بعد. حدّث القواعد أولاً.'
-          : 'تعذر إرسال الطلب. تحقق من الإنترنت وحاول ثانية.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
     }
   }
 
@@ -1265,7 +993,6 @@ class _MainShellState extends State<MainShell> {
       );
       return;
     }
-    await logoutQareebPushUser();
     await FirebaseAuth.instance.signOut();
     await widget.prefs.remove('qareeb_name');
     await widget.prefs.remove('qareeb_user');
@@ -1799,173 +1526,44 @@ class _MainShellState extends State<MainShell> {
   }
 
   Widget nearbyPage() {
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 20),
+    return Column(
       children: [
         pageHeader(
-          'اكتشف الأشخاص',
-          'ابحث عن أي حساب أو اكتشف الأجهزة القريبة',
+          'الأشخاص القريبون',
+          'اكتشف الأجهزة التي تشغّل QAREEB حولك',
           action: IconButton(
             onPressed: started ? refreshNearby : null,
             icon: const Icon(Icons.refresh, color: purpleLight),
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 18),
           child: Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(15),
             decoration: BoxDecoration(
               color: surface,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: Colors.white10),
+              borderRadius: BorderRadius.circular(18),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                const Row(
-                  children: [
-                    Icon(Icons.public, color: purpleLight),
-                    SizedBox(width: 8),
-                    Text(
-                      'بحث عالمي عن حساب',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
+                Icon(
+                  started ? Icons.radar : Icons.wifi_tethering,
+                  color: purpleLight,
+                  size: 27,
                 ),
-                const SizedBox(height: 8),
-                const Text(
-                  'اكتب اليوزر للعثور على حساب QAREEB حتى لو صاحبه بعيد عنك.',
-                  style: TextStyle(color: muted, fontSize: 12),
-                ),
-                const SizedBox(height: 13),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: globalUsernameController,
-                        textDirection: TextDirection.ltr,
-                        textCapitalization: TextCapitalization.none,
-                        autocorrect: false,
-                        decoration: const InputDecoration(
-                          hintText: 'مثال: qareeb123',
-                          prefixIcon: Icon(Icons.alternate_email),
-                        ),
-                        onSubmitted: (_) => searchGlobalUsername(),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      onPressed:
-                          globalSearchLoading ? null : searchGlobalUsername,
-                      child: globalSearchLoading
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Icon(Icons.search),
-                    ),
-                  ],
-                ),
-                if (globalSearchError.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    globalSearchError,
-                    style: const TextStyle(color: Colors.orangeAccent),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    status,
+                    style: const TextStyle(color: muted),
                   ),
-                ],
-                if (globalSearchResult != null) ...[
-                  const SizedBox(height: 14),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: surface2,
-                      borderRadius: BorderRadius.circular(15),
-                    ),
-                    child: Row(
-                      children: [
-                        const CircleAvatar(
-                          backgroundColor: Color(0xFF49356F),
-                          child: Icon(Icons.person, color: purpleLight),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                globalSearchResult!['displayName'].toString(),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                '@${globalSearchResult!['username']}',
-                                textDirection: TextDirection.ltr,
-                                style: const TextStyle(
-                                  color: muted,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            FilledButton(
-                              onPressed: () =>
-                                  openOnlineChat(globalSearchResult!),
-                              child: const Text('مراسلة'),
-                            ),
-                            TextButton(
-                              onPressed: () =>
-                                  sendFollowRequest(globalSearchResult!),
-                              child: const Text('متابعة'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                ),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 22),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          child: Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'الأجهزة القريبة',
-                  style: TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              Text(
-                started ? status : 'البحث متوقف',
-                style: const TextStyle(color: muted, fontSize: 11),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(18),
           child: SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
@@ -1976,70 +1574,128 @@ class _MainShellState extends State<MainShell> {
                     ? 'جاري التشغيل...'
                     : started
                         ? 'البحث يعمل'
-                        : 'بدء البحث عن الأجهزة القريبة',
+                        : 'بدء البحث عن القريبين',
               ),
             ),
           ),
         ),
-        ValueListenableBuilder<List<Device>>(
-          valueListenable: devices,
-          builder: (context, list, _) {
-            final others = list
-                .where((device) => device.deviceName != ownDeviceName)
-                .toList();
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: usernameSearchController,
+                  enabled: started,
+                  textDirection: TextDirection.ltr,
+                  textCapitalization: TextCapitalization.none,
+                  decoration: const InputDecoration(
+                    hintText: 'اكتب يوزر الشخص القريب',
+                    prefixIcon: Icon(Icons.alternate_email),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) => searchNearbyUsername(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: started &&
+                        usernameSearchController.text.trim().isNotEmpty
+                    ? searchNearbyUsername
+                    : null,
+                icon: const Icon(Icons.search),
+                label: const Text('ابحث'),
+              ),
+              if (hasSearchedUsername)
+                IconButton(
+                  tooltip: 'مسح البحث',
+                  onPressed: clearNearbyUsernameSearch,
+                  icon: const Icon(Icons.close),
+                ),
+            ],
+          ),
+        ),
+        if (!started)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text(
+              'ابدأ البحث عن الأجهزة أولاً حتى تتمكن من البحث باليوزر.',
+              style: TextStyle(color: muted, fontSize: 12),
+            ),
+          ),
+        Expanded(
+          child: ValueListenableBuilder<List<Device>>(
+            valueListenable: devices,
+            builder: (context, list, _) {
+              final others = list
+                  .where((d) => d.deviceName != ownDeviceName)
+                  .toList();
+              final visibleDevices = hasSearchedUsername
+                  ? others.where((device) =>
+                      displayUser(device.deviceName).toLowerCase() ==
+                      searchedUsername).toList()
+                  : others;
 
-            if (others.isEmpty) {
-              return const Padding(
-                padding: EdgeInsets.only(top: 18),
-                child: EmptyState(
+              if (visibleDevices.isEmpty) {
+                if (hasSearchedUsername) {
+                  return EmptyState(
+                    icon: Icons.person_search_outlined,
+                    title: 'ما لكينا هذا اليوزر قريب منك',
+                    subtitle:
+                        'تأكد من كتابة اليوزر، وأن الشخص فاتح QAREEB ومشغّل البحث بالقرب منك.',
+                  );
+                }
+                return const EmptyState(
                   icon: Icons.people_outline,
                   title: 'بانتظار أشخاص قريبين',
                   subtitle:
-                      'افتح QAREEB على هاتف آخر وابدأ البحث في الهاتفين.',
-                ),
-              );
-            }
-
-            return ListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: others.length,
-              itemBuilder: (context, index) {
-                final device = others[index];
-                final connected =
-                    device.state == SessionState.connected;
-
-                return Card(
-                  margin: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 5,
-                  ),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.all(12),
-                    leading: const CircleAvatar(
-                      radius: 25,
-                      backgroundColor: surface2,
-                      child: Icon(Icons.person, color: purpleLight),
-                    ),
-                    title: Text(displayName(device.deviceName)),
-                    subtitle: Text(
-                      '@${displayUser(device.deviceName)}\n'
-                      '${connected ? "متصل بالقرب منك" : "جهاز قريب"}',
-                    ),
-                    isThreeLine: true,
-                    trailing: IconButton(
-                      onPressed: () => openChat(device),
-                      icon: const Icon(
-                        Icons.chat_bubble_outline,
-                        color: purpleLight,
-                      ),
-                    ),
-                    onTap: () => openChat(device),
-                  ),
+                      'افتح التطبيق على هاتف آخر وابدأ البحث في الهاتفين.',
                 );
-              },
-            );
-          },
+              }
+
+              return ListView.builder(
+                itemCount: visibleDevices.length,
+                itemBuilder: (context, index) {
+                  final device = visibleDevices[index];
+                  final connected =
+                      device.state == SessionState.connected;
+
+                  return Card(
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 6,
+                    ),
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.all(12),
+                      leading: const CircleAvatar(
+                        radius: 27,
+                        backgroundColor: surface2,
+                        child: Icon(
+                          Icons.person,
+                          color: purpleLight,
+                          size: 27,
+                        ),
+                      ),
+                      title: Text(displayName(device.deviceName)),
+                      subtitle: Text(
+                        '@${displayUser(device.deviceName)}\n'
+                        '${connected ? "متصل بالقرب منك" : "جهاز قريب"}',
+                      ),
+                      isThreeLine: true,
+                      trailing: IconButton(
+                        onPressed: () => openChat(device),
+                        icon: const Icon(
+                          Icons.chat_bubble_outline,
+                          color: purpleLight,
+                        ),
+                      ),
+                      onTap: () => openChat(device),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
         ),
       ],
     );
@@ -2152,226 +1808,6 @@ class _MainShellState extends State<MainShell> {
           ),
         ),
       ],
-    );
-  }
-}
-
-
-// محادثة الإنترنت عبر Firestore
-class OnlineChatPage extends StatefulWidget {
-  final String conversationId;
-  final String otherUid;
-  final String otherName;
-  final String otherUsername;
-  final String myName;
-
-  const OnlineChatPage({
-    super.key,
-    required this.conversationId,
-    required this.otherUid,
-    required this.otherName,
-    required this.otherUsername,
-    required this.myName,
-  });
-
-  @override
-  State<OnlineChatPage> createState() => _OnlineChatPageState();
-}
-
-class _OnlineChatPageState extends State<OnlineChatPage> {
-  final controller = TextEditingController();
-  bool sending = false;
-
-  CollectionReference<Map<String, dynamic>> get _messages =>
-      FirebaseFirestore.instance
-          .collection('conversations')
-          .doc(widget.conversationId)
-          .collection('messages');
-
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> send() async {
-    final text = controller.text.trim();
-    final account = FirebaseAuth.instance.currentUser;
-    if (text.isEmpty || sending || account == null) return;
-
-    setState(() => sending = true);
-    try {
-      final conversationRef = FirebaseFirestore.instance
-          .collection('conversations')
-          .doc(widget.conversationId);
-
-      await _messages.add({
-        'senderUid': account.uid,
-        'senderName': widget.myName,
-        'text': text,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-
-      await conversationRef.update({
-        'updatedAt': FieldValue.serverTimestamp(),
-        'lastMessage': text,
-      });
-
-      controller.clear();
-    } on FirebaseException catch (e) {
-      if (mounted) {
-        final message = e.code == 'permission-denied'
-            ? 'تعذر الإرسال بسبب صلاحيات Firestore. تأكد من نشر القواعد الجديدة.'
-            : 'تعذر إرسال الرسالة. تحقق من الإنترنت وحاول ثانية.';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر إرسال الرسالة: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => sending = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final account = FirebaseAuth.instance.currentUser;
-
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        appBar: AppBar(
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(widget.otherName),
-              Text(
-                '@${widget.otherUsername}',
-                style: const TextStyle(fontSize: 11, color: muted),
-              ),
-            ],
-          ),
-          actions: const [
-            Padding(
-              padding: EdgeInsetsDirectional.only(end: 14),
-              child: Icon(Icons.cloud_done_outlined, color: purpleLight),
-            ),
-          ],
-        ),
-        body: Column(
-          children: [
-            Container(
-              width: double.infinity,
-              color: surface2,
-              padding: const EdgeInsets.all(9),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.public, color: purpleLight, size: 18),
-                  SizedBox(width: 7),
-                  Text('محادثة عبر الإنترنت'),
-                ],
-              ),
-            ),
-            Expanded(
-              child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                stream: _messages.orderBy('createdAt').snapshots(),
-                builder: (context, snapshot) {
-                  if (snapshot.hasError) {
-                    return const EmptyState(
-                      icon: Icons.cloud_off_outlined,
-                      title: 'تعذر تحميل الرسائل',
-                      subtitle: 'تحقق من اتصال الإنترنت وصلاحيات Firestore.',
-                    );
-                  }
-                  if (snapshot.connectionState == ConnectionState.waiting &&
-                      !snapshot.hasData) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-
-                  final docs = snapshot.data?.docs ?? [];
-                  if (docs.isEmpty) {
-                    return const EmptyState(
-                      icon: Icons.chat_bubble_outline,
-                      title: 'ابدأ المحادثة',
-                      subtitle: 'أرسل أول رسالة عبر الإنترنت.',
-                    );
-                  }
-
-                  return ListView.builder(
-                    padding: const EdgeInsets.all(14),
-                    itemCount: docs.length,
-                    itemBuilder: (context, index) {
-                      final data = docs[index].data();
-                      final mine = data['senderUid'] == account?.uid;
-                      final messageText = (data['text'] ?? '').toString();
-                      return Align(
-                        alignment: mine
-                            ? Alignment.centerLeft
-                            : Alignment.centerRight,
-                        child: Container(
-                          constraints: const BoxConstraints(maxWidth: 290),
-                          margin: const EdgeInsets.symmetric(vertical: 5),
-                          padding: const EdgeInsets.all(13),
-                          decoration: BoxDecoration(
-                            color: mine
-                                ? const Color(0xFF49356F)
-                                : surface2,
-                            borderRadius: BorderRadius.circular(17),
-                          ),
-                          child: Text(messageText),
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-            SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: controller,
-                        minLines: 1,
-                        maxLines: 4,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => send(),
-                        decoration: const InputDecoration(
-                          hintText: 'اكتب رسالة...',
-                          prefixIcon: Icon(Icons.message_outlined),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton.filled(
-                      onPressed: sending ? null : send,
-                      icon: sending
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Icon(Icons.send_rounded),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
