@@ -24,7 +24,7 @@ const Color muted = Color(0xFFB9ADC9);
 
 // ضع هنا App ID الحقيقي من لوحة OneSignal.
 // اترك القيمة كما هي مؤقتاً إذا لم تنشئ تطبيق QAREEB في OneSignal بعد.
-const String oneSignalAppId = 'PUT_YOUR_ONESIGNAL_APP_ID_HERE';
+const String oneSignalAppId = 'ed5f430f-03c9-4f6f-97fb-cfd0a588c70b';
 
 bool get oneSignalConfigured =>
     oneSignalAppId.isNotEmpty &&
