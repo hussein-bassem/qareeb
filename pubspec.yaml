@@ -24,6 +24,8 @@ dependencies:
   firebase_messaging: ^15.1.5
 
   onesignal_flutter: 5.7.3
+  permission_handler: ^11.3.1
+  device_info_plus: ^10.1.2
 
 dev_dependencies:
   flutter_test:
