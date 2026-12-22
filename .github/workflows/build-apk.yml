@@ -72,6 +72,31 @@ jobs:
 
           flutter create --platforms=android --org com.qareeb --project-name app build_project
 
+          # Add Wi-Fi Direct permissions to the freshly generated Android manifest.
+          python3 - <<'PYMANIFEST'
+          from pathlib import Path
+
+          manifest = Path("build_project/android/app/src/main/AndroidManifest.xml")
+          content = manifest.read_text()
+          permissions = [
+              '    <uses-permission android:name="android.permission.INTERNET" />',
+              '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+              '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+              '    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />',
+              '    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />',
+              '    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />',
+              '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />',
+          ]
+          missing = [line for line in permissions if line.split('android:name="', 1)[1].split('"', 1)[0] not in content]
+          if missing:
+              marker = "    <application"
+              if marker not in content:
+                  raise SystemExit("Could not find application tag in AndroidManifest.xml")
+              content = content.replace(marker, "\n".join(missing) + "\n" + marker, 1)
+              manifest.write_text(content)
+          print("Wi-Fi Direct manifest permissions configured")
+          PYMANIFEST
+
           cp pubspec.yaml build_project/pubspec.yaml
 
           rm -rf build_project/lib
