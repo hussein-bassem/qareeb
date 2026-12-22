@@ -10,9 +10,6 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:onesignal_flutter/onesignal_flutter.dart';
-
-import 'notification_service.dart';
 
 const Color purple = Color(0xFF9B78F2);
 const Color purpleLight = Color(0xFFC5AEFF);
@@ -21,50 +18,6 @@ const Color surface = Color(0xFF1D1728);
 const Color surface2 = Color(0xFF292039);
 const Color textColor = Color(0xFFF4EFFB);
 const Color muted = Color(0xFFB9ADC9);
-
-// ضع هنا App ID الحقيقي من لوحة OneSignal.
-// اترك القيمة كما هي مؤقتاً إذا لم تنشئ تطبيق QAREEB في OneSignal بعد.
-const String oneSignalAppId = 'ed5f430f-03c9-4f6f-97fb-cfd0a588c70b';
-
-bool get oneSignalConfigured =>
-    oneSignalAppId.isNotEmpty &&
-    oneSignalAppId != 'PUT_YOUR_ONESIGNAL_APP_ID_HERE';
-
-Future<void> initializeQareebPush(User? account) async {
-  if (!oneSignalConfigured) {
-    debugPrint('QAREEB: ضع OneSignal App ID لتفعيل الإشعارات البعيدة.');
-    return;
-  }
-
-  try {
-    await OneSignal.initialize(oneSignalAppId);
-    if (account != null) {
-      await OneSignal.login(account.uid);
-    }
-    await OneSignal.Notifications.requestPermission(true);
-  } catch (e) {
-    // لا نوقف تشغيل التطبيق إذا تعذر تهيئة خدمة الإشعارات.
-    debugPrint('QAREEB OneSignal initialization error: $e');
-  }
-}
-
-Future<void> linkQareebPushUser(String uid) async {
-  if (!oneSignalConfigured || uid.isEmpty) return;
-  try {
-    await OneSignal.login(uid);
-  } catch (e) {
-    debugPrint('QAREEB OneSignal login error: $e');
-  }
-}
-
-Future<void> logoutQareebPushUser() async {
-  if (!oneSignalConfigured) return;
-  try {
-    await OneSignal.logout();
-  } catch (e) {
-    debugPrint('QAREEB OneSignal logout error: $e');
-  }
-}
 
 final ValueNotifier<List<Device>> deviceFallback =
     ValueNotifier<List<Device>>([]);
@@ -78,10 +31,8 @@ bool validUsername(String value) {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
-  await initializeQareebPush(FirebaseAuth.instance.currentUser);
 
   final prefs = await SharedPreferences.getInstance();
-  await QareebNotifications.initialize(prefs);
 
   final name = prefs.getString('qareeb_name')?.trim() ?? '';
   final user = prefs.getString('qareeb_user')?.trim() ?? '';
@@ -115,6 +66,8 @@ class QareebApp extends StatelessWidget {
       title: 'QAREEB',
       theme: ThemeData(
         useMaterial3: true,
+        fontFamily: 'Roboto',
+        visualDensity: VisualDensity.standard,
         brightness: Brightness.dark,
         scaffoldBackgroundColor: background,
         colorScheme: ColorScheme.fromSeed(
@@ -126,6 +79,7 @@ class QareebApp extends StatelessWidget {
           backgroundColor: background,
           foregroundColor: textColor,
           elevation: 0,
+          scrolledUnderElevation: 0,
           centerTitle: false,
         ),
         cardTheme: CardTheme(
@@ -136,6 +90,7 @@ class QareebApp extends StatelessWidget {
             side: const BorderSide(color: Colors.white10),
           ),
         ),
+        splashFactory: InkSparkle.splashFactory,
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
           fillColor: surface2,
@@ -326,7 +281,6 @@ class _LoginPageState extends State<LoginPage> {
       if (account == null) {
         throw Exception('FIREBASE_USER_MISSING');
       }
-      await linkQareebPushUser(account.uid);
 
       final savedUsername = await _findUsername(account);
       var display = await _profileName(account);
@@ -465,7 +419,6 @@ class _LoginPageState extends State<LoginPage> {
 
       final account = credential.user;
       if (account == null) throw Exception('AUTH_USER_NULL');
-      await linkQareebPushUser(account.uid);
 
       String display = isLogin ? '' : name;
       String savedUsername = await _findUsername(account);
@@ -766,17 +719,6 @@ class _MainShellState extends State<MainShell> {
           )) return;
           list.value = [...list.value, _encodeLocalMessage(msg)];
           await saveConversation(deviceId);
-          String sender = 'شخص قريب';
-          for (final device in devices.value) {
-            if (device.deviceId == deviceId) {
-              sender = displayName(device.deviceName);
-              break;
-            }
-          }
-          unawaited(QareebNotifications.showMessage(
-            senderName: sender,
-            message: msg.text,
-          ));
           return;
         }
         if (type == 'edit') {
@@ -817,10 +759,6 @@ class _MainShellState extends State<MainShell> {
       );
       list.value = [...list.value, _encodeLocalMessage(legacy)];
       await saveConversation(deviceId);
-      unawaited(QareebNotifications.showMessage(
-        senderName: 'شخص قريب',
-        message: raw,
-      ));
     }
   }
 
@@ -869,22 +807,8 @@ class _MainShellState extends State<MainShell> {
         callback: (List<Device> list) {
           if (!mounted) return;
 
-          final previous = devices.value.map((d) => d.deviceId).toSet();
-          final added =
-              list.where((d) => !previous.contains(d.deviceId)).toList();
-
           devices.value = List<Device>.from(list);
           deviceFallback.value = List<Device>.from(list);
-
-          for (final item in added) {
-            if (item.deviceName == ownDeviceName) continue;
-
-            unawaited(
-              QareebNotifications.showNearby(
-                displayName(item.deviceName),
-              ),
-            );
-          }
 
           setState(() {
             status = list.isEmpty
@@ -1240,7 +1164,6 @@ class _MainShellState extends State<MainShell> {
       );
       return;
     }
-    await logoutQareebPushUser();
     await FirebaseAuth.instance.signOut();
     await widget.prefs.remove('qareeb_name');
     await widget.prefs.remove('qareeb_user');
@@ -1450,8 +1373,12 @@ class _MainShellState extends State<MainShell> {
           ),
         ),
         bottomNavigationBar: NavigationBar(
-          backgroundColor: surface,
-          indicatorColor: purple.withOpacity(.20),
+          height: 70,
+          backgroundColor: const Color(0xFF171220),
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          indicatorColor: purple.withOpacity(.22),
+          labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
           selectedIndex: selected,
           onDestinationSelected: (value) {
             setState(() => selected = value);
@@ -1490,7 +1417,7 @@ class _MainShellState extends State<MainShell> {
 
   Widget pageHeader(String title, String subtitle, {Widget? action}) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
       child: Row(
         children: [
           Expanded(
@@ -1525,22 +1452,7 @@ class _MainShellState extends State<MainShell> {
         pageHeader(
           'QAREEB',
           'تواصل أقرب، أينما كنت',
-          action: IconButton(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      NotificationSettingsPage(prefs: widget.prefs),
-                ),
-              );
-            },
-            icon: const Icon(
-              Icons.notifications_none_rounded,
-              color: purpleLight,
-              size: 27,
-            ),
-          ),
+          action: const BrandMark(size: 42),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -2071,20 +1983,6 @@ class _MainShellState extends State<MainShell> {
                     'البريد الإلكتروني',
                     FirebaseAuth.instance.currentUser?.email ?? 'لا يوجد بريد مسجل.',
                   ),
-        ),
-        SettingsTile(
-          icon: Icons.notifications_outlined,
-          title: 'الإشعارات',
-          subtitle: 'الصوت والاهتزاز والمعاينة',
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) =>
-                    NotificationSettingsPage(prefs: widget.prefs),
-              ),
-            );
-          },
         ),
         SettingsTile(
           icon: Icons.privacy_tip_outlined,
