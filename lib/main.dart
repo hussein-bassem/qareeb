@@ -984,6 +984,70 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
+
+  String _onlineConversationId(String otherUid) {
+    final myUid = FirebaseAuth.instance.currentUser!.uid;
+    final ids = [myUid, otherUid]..sort();
+    return base64Url.encode(utf8.encode('${ids[0]}|${ids[1]}'))
+        .replaceAll('=', '');
+  }
+
+  Future<void> openOnlineChat(Map<String, dynamic> profile) async {
+    final account = FirebaseAuth.instance.currentUser;
+    if (account == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('سجّل الدخول أولاً حتى تراسل الآخرين.')),
+      );
+      return;
+    }
+
+    final otherUid = (profile['uid'] ?? '').toString();
+    if (otherUid.isEmpty || otherUid == account.uid) return;
+
+    final conversationId = _onlineConversationId(otherUid);
+    final conversationRef = FirebaseFirestore.instance
+        .collection('conversations')
+        .doc(conversationId);
+
+    try {
+      final existing = await conversationRef.get();
+      if (!existing.exists) {
+        await conversationRef.set({
+          'participants': [account.uid, otherUid],
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => OnlineChatPage(
+            conversationId: conversationId,
+            otherUid: otherUid,
+            otherName: (profile['displayName'] ?? 'مستخدم QAREEB').toString(),
+            otherUsername: (profile['username'] ?? '').toString(),
+            myName: widget.name,
+          ),
+        ),
+      );
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      final message = e.code == 'permission-denied'
+          ? 'قواعد Firestore لا تسمح بفتح المحادثة. حدّث القواعد بالملف المرفق.'
+          : 'تعذر فتح المحادثة. تحقق من الإنترنت وحاول مرة ثانية.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذر فتح المحادثة: $e')),
+      );
+    }
+  }
+
   Future<void> sendFollowRequest(Map<String, dynamic> profile) async {
     final account = FirebaseAuth.instance.currentUser;
     if (account == null) return;
@@ -1781,10 +1845,21 @@ class _MainShellState extends State<MainShell> {
                             ],
                           ),
                         ),
-                        FilledButton.tonal(
-                          onPressed: () =>
-                              sendFollowRequest(globalSearchResult!),
-                          child: const Text('متابعة'),
+                        const SizedBox(width: 6),
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FilledButton(
+                              onPressed: () =>
+                                  openOnlineChat(globalSearchResult!),
+                              child: const Text('مراسلة'),
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  sendFollowRequest(globalSearchResult!),
+                              child: const Text('متابعة'),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -2003,6 +2078,226 @@ class _MainShellState extends State<MainShell> {
           ),
         ),
       ],
+    );
+  }
+}
+
+
+// محادثة الإنترنت عبر Firestore
+class OnlineChatPage extends StatefulWidget {
+  final String conversationId;
+  final String otherUid;
+  final String otherName;
+  final String otherUsername;
+  final String myName;
+
+  const OnlineChatPage({
+    super.key,
+    required this.conversationId,
+    required this.otherUid,
+    required this.otherName,
+    required this.otherUsername,
+    required this.myName,
+  });
+
+  @override
+  State<OnlineChatPage> createState() => _OnlineChatPageState();
+}
+
+class _OnlineChatPageState extends State<OnlineChatPage> {
+  final controller = TextEditingController();
+  bool sending = false;
+
+  CollectionReference<Map<String, dynamic>> get _messages =>
+      FirebaseFirestore.instance
+          .collection('conversations')
+          .doc(widget.conversationId)
+          .collection('messages');
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> send() async {
+    final text = controller.text.trim();
+    final account = FirebaseAuth.instance.currentUser;
+    if (text.isEmpty || sending || account == null) return;
+
+    setState(() => sending = true);
+    try {
+      final conversationRef = FirebaseFirestore.instance
+          .collection('conversations')
+          .doc(widget.conversationId);
+
+      await _messages.add({
+        'senderUid': account.uid,
+        'senderName': widget.myName,
+        'text': text,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      await conversationRef.update({
+        'updatedAt': FieldValue.serverTimestamp(),
+        'lastMessage': text,
+      });
+
+      controller.clear();
+    } on FirebaseException catch (e) {
+      if (mounted) {
+        final message = e.code == 'permission-denied'
+            ? 'تعذر الإرسال بسبب صلاحيات Firestore. تأكد من نشر القواعد الجديدة.'
+            : 'تعذر إرسال الرسالة. تحقق من الإنترنت وحاول ثانية.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر إرسال الرسالة: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final account = FirebaseAuth.instance.currentUser;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.otherName),
+              Text(
+                '@${widget.otherUsername}',
+                style: const TextStyle(fontSize: 11, color: muted),
+              ),
+            ],
+          ),
+          actions: const [
+            Padding(
+              padding: EdgeInsetsDirectional.only(end: 14),
+              child: Icon(Icons.cloud_done_outlined, color: purpleLight),
+            ),
+          ],
+        ),
+        body: Column(
+          children: [
+            Container(
+              width: double.infinity,
+              color: surface2,
+              padding: const EdgeInsets.all(9),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.public, color: purpleLight, size: 18),
+                  SizedBox(width: 7),
+                  Text('محادثة عبر الإنترنت'),
+                ],
+              ),
+            ),
+            Expanded(
+              child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: _messages.orderBy('createdAt').snapshots(),
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return const EmptyState(
+                      icon: Icons.cloud_off_outlined,
+                      title: 'تعذر تحميل الرسائل',
+                      subtitle: 'تحقق من اتصال الإنترنت وصلاحيات Firestore.',
+                    );
+                  }
+                  if (snapshot.connectionState == ConnectionState.waiting &&
+                      !snapshot.hasData) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  final docs = snapshot.data?.docs ?? [];
+                  if (docs.isEmpty) {
+                    return const EmptyState(
+                      icon: Icons.chat_bubble_outline,
+                      title: 'ابدأ المحادثة',
+                      subtitle: 'أرسل أول رسالة عبر الإنترنت.',
+                    );
+                  }
+
+                  return ListView.builder(
+                    padding: const EdgeInsets.all(14),
+                    itemCount: docs.length,
+                    itemBuilder: (context, index) {
+                      final data = docs[index].data();
+                      final mine = data['senderUid'] == account?.uid;
+                      final messageText = (data['text'] ?? '').toString();
+                      return Align(
+                        alignment: mine
+                            ? Alignment.centerLeft
+                            : Alignment.centerRight,
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 290),
+                          margin: const EdgeInsets.symmetric(vertical: 5),
+                          padding: const EdgeInsets.all(13),
+                          decoration: BoxDecoration(
+                            color: mine
+                                ? const Color(0xFF49356F)
+                                : surface2,
+                            borderRadius: BorderRadius.circular(17),
+                          ),
+                          child: Text(messageText),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: controller,
+                        minLines: 1,
+                        maxLines: 4,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => send(),
+                        decoration: const InputDecoration(
+                          hintText: 'اكتب رسالة...',
+                          prefixIcon: Icon(Icons.message_outlined),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      onPressed: sending ? null : send,
+                      icon: sending
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.send_rounded),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
