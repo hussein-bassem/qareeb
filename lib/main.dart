@@ -1464,8 +1464,10 @@ class _ChatPageState extends State<ChatPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(widget.name),
-              Text('@${widget.username}',
-                  style: const TextStyle(fontSize: 11, color: muted)),
+              Text(
+                '@${widget.username}',
+                style: const TextStyle(fontSize: 11, color: muted),
+              ),
             ],
           ),
         ),
@@ -1473,7 +1475,7 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             ValueListenableBuilder<List<Device>>(
               valueListenable: deviceFallback,
-              builder: (context, _, __) {
+              builder: (context, devices, child) {
                 final connected =
                     widget.currentDevice().state == SessionState.connected;
                 return Container(
@@ -1483,8 +1485,10 @@ class _ChatPageState extends State<ChatPage> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(connected ? Icons.wifi : Icons.wifi_off,
-                          color: purpleLight),
+                      Icon(
+                        connected ? Icons.wifi : Icons.wifi_off,
+                        color: purpleLight,
+                      ),
                       const SizedBox(width: 8),
                       Text(connected ? 'متصل بالقرب منك' : 'غير متصل'),
                       if (!connected)
@@ -1500,40 +1504,45 @@ class _ChatPageState extends State<ChatPage> {
             Expanded(
               child: ValueListenableBuilder<List<String>>(
                 valueListenable: widget.messages,
-                builder: (context, rawMessages, _) {
-                  final messages = rawMessages.map((raw) {
+                builder: (context, rawMessages, child) {
+                  final chatMessages = rawMessages.map((raw) {
                     final parsed = _decodeLocalMessage(raw);
                     if (parsed != null) return parsed;
                     final mine = raw.startsWith('أنت:');
                     return QareebChatMessage(
                       id: 'legacy-${raw.hashCode}',
-                      text: raw.replaceFirst('أنت: ', '')
+                      text: raw
+                          .replaceFirst('أنت: ', '')
                           .replaceFirst('الطرف الآخر: ', ''),
                       mine: mine,
                       timestamp: 0,
                     );
                   }).toList();
-                  if (messages.isEmpty) {
+
+                  if (chatMessages.isEmpty) {
                     return const EmptyState(
                       icon: Icons.waving_hand_outlined,
                       title: 'ابدأ المحادثة',
                       subtitle: 'أرسل أول رسالة إلى الشخص القريب.',
                     );
                   }
+
                   return ListView.builder(
                     padding: const EdgeInsets.all(14),
-                    itemCount: messages.length,
+                    itemCount: chatMessages.length,
                     itemBuilder: (context, index) {
-                      final message = messages[index];
+                      final message = chatMessages[index];
                       QareebChatMessage? reply;
+
                       if (message.replyTo != null) {
-                        for (final candidate in messages) {
+                        for (final candidate in chatMessages) {
                           if (candidate.id == message.replyTo) {
                             reply = candidate;
                             break;
                           }
                         }
                       }
+
                       return Align(
                         alignment: message.mine
                             ? Alignment.centerLeft
@@ -1561,19 +1570,27 @@ class _ChatPageState extends State<ChatPage> {
                                       color: Colors.black12,
                                       borderRadius: BorderRadius.circular(8),
                                     ),
-                                    child: Text('رد على: ${reply.text}',
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                            color: purpleLight, fontSize: 12)),
+                                    child: Text(
+                                      'رد على: ${reply.text}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: purpleLight,
+                                        fontSize: 12,
+                                      ),
+                                    ),
                                   ),
                                 Text(message.text),
                                 if (message.edited)
                                   const Padding(
                                     padding: EdgeInsets.only(top: 4),
-                                    child: Text('تم التعديل',
-                                        style: TextStyle(
-                                            color: muted, fontSize: 10)),
+                                    child: Text(
+                                      'تم التعديل',
+                                      style: TextStyle(
+                                        color: muted,
+                                        fontSize: 10,
+                                      ),
+                                    ),
                                   ),
                               ],
                             ),
@@ -1592,7 +1609,9 @@ class _ChatPageState extends State<ChatPage> {
                 color: surface2,
                 child: Row(
                   children: [
-                    const Expanded(child: Text('جاري الرد على رسالة')),
+                    const Expanded(
+                      child: Text('جاري الرد على رسالة'),
+                    ),
                     IconButton(
                       onPressed: () => setState(() => replyToId = null),
                       icon: const Icon(Icons.close),
@@ -1602,4 +1621,288 @@ class _ChatPageState extends State<ChatPage> {
               ),
             SafeArea(
               child: Padding(
-         
+                padding: const EdgeInsets.all(10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: controller,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => send(),
+                        decoration: const InputDecoration(
+                          hintText: 'اكتب رسالة...',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      onPressed: sending ? null : send,
+                      icon: const Icon(Icons.send),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// عناصر التصميم
+class BrandMark extends StatelessWidget {
+  final double size;
+
+  const BrandMark({super.key, this.size = 55});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [purpleLight, purple, Color(0xFF6844A8)],
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+        ),
+        borderRadius: BorderRadius.circular(size * .32),
+        boxShadow: [
+          BoxShadow(
+            color: purple.withOpacity(.25),
+            blurRadius: 22,
+            spreadRadius: 2,
+          ),
+        ],
+      ),
+      child: Icon(
+        Icons.forum_rounded,
+        color: Colors.white,
+        size: size * .52,
+      ),
+    );
+  }
+}
+
+class QuickTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const QuickTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(19),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: surface,
+          borderRadius: BorderRadius.circular(19),
+          border: Border.all(color: Colors.white10),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: purpleLight, size: 26),
+            const SizedBox(height: 15),
+            Text(
+              title,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              subtitle,
+              style: const TextStyle(color: muted, fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class SettingsTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const SettingsTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: 20,
+        vertical: 5,
+      ),
+      leading: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: surface2,
+          borderRadius: BorderRadius.circular(13),
+        ),
+        child: Icon(icon, color: purpleLight),
+      ),
+      title: Text(title),
+      subtitle: Text(
+        subtitle,
+        style: const TextStyle(color: muted, fontSize: 12),
+      ),
+      trailing: const Icon(
+        Icons.chevron_left,
+        color: muted,
+      ),
+      onTap: onTap,
+    );
+  }
+}
+
+class EmptyState extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  const EmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(30),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: purpleLight, size: 55),
+            const SizedBox(height: 17),
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              subtitle,
+              style: const TextStyle(color: muted),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ComingSoonPage extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final String description;
+  final IconData icon;
+
+  const ComingSoonPage({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.description,
+    required this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: background,
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 110,
+                  height: 110,
+                  decoration: BoxDecoration(
+                    color: surface2,
+                    borderRadius: BorderRadius.circular(32),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 55,
+                    color: purpleLight,
+                  ),
+                ),
+                const SizedBox(height: 25),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 27,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  subtitle,
+                  style: const TextStyle(color: muted),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  description,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: muted),
+                ),
+                const SizedBox(height: 24),
+                const Chip(
+                  avatar: Icon(Icons.construction, color: purpleLight),
+                  label: Text('قيد التطوير'),
+                  backgroundColor: surface2,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+void showInfo(BuildContext context, String title, String message) {
+  showDialog(
+    context: context,
+    builder: (_) => AlertDialog(
+      backgroundColor: surface,
+      title: Text(title),
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('حسناً'),
+        ),
+      ],
+    ),
+  );
+}
