@@ -438,6 +438,24 @@ jobs:
           }
           '''
 
+          # Final task-level JVM alignment after every Android plugin is configured.
+          # This overrides plugin defaults such as Java 1.8 on compileReleaseJavaWithJavac.
+          s += '''
+
+          gradle.projectsEvaluated {
+              allprojects { p ->
+                  p.tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+                      sourceCompatibility = JavaVersion.VERSION_17.toString()
+                      targetCompatibility = JavaVersion.VERSION_17.toString()
+                  }
+
+                  p.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+                      kotlinOptions.jvmTarget = "17"
+                  }
+              }
+          }
+          '''
+
           root.write_text(s)
 
           print("QAREEB Android Gradle configuration completed.")
