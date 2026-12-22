@@ -21,7 +21,6 @@ dependencies:
   cloud_firestore: ^5.5.1
   google_sign_in: ^6.2.2
 
-
 dev_dependencies:
   flutter_test:
     sdk: flutter
