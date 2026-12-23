@@ -1,0 +1,371 @@
+
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#130d1d">
+  <meta name="description" content="QAREEB - ابق قريباً من الناس المهمين">
+  <title>QAREEB | قريب منك</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="manifest" href="./manifest.json">
+</head>
+
+<body>
+  <div id="app">
+
+    <!-- شاشة التحميل -->
+    <section id="loadingScreen" class="loading-screen">
+      <div class="brand-logo">Q</div>
+      <h1>QAREEB</h1>
+      <p>جاري تجهيز عالمك...</p>
+    </section>
+
+    <!-- تسجيل الدخول وإنشاء الحساب -->
+    <section id="authView" class="auth-view hidden">
+      <div class="auth-brand">
+        <div class="brand-logo">Q</div>
+        <h1>QAREEB</h1>
+        <p>ابقَ قريباً من الناس المهمين</p>
+      </div>
+
+      <div class="auth-card">
+        <div class="auth-tabs">
+          <button id="loginTab" class="auth-tab active" type="button">
+            تسجيل الدخول
+          </button>
+          <button id="signupTab" class="auth-tab" type="button">
+            إنشاء حساب
+          </button>
+        </div>
+
+        <form id="authForm">
+          <div id="nameField" class="form-field hidden">
+            <label for="displayName">الاسم الظاهر</label>
+            <input id="displayName" type="text" maxlength="40"
+              placeholder="اكتب اسمك">
+          </div>
+
+          <div id="usernameField" class="form-field hidden">
+            <label for="username">اسم المستخدم</label>
+            <input id="username" type="text" maxlength="24"
+              dir="ltr" autocomplete="username"
+              placeholder="qareeb123">
+            <small>4 أحرف على الأقل، ويبدأ وينتهي بحرف أو رقم.</small>
+          </div>
+
+          <div class="form-field">
+            <label for="email">البريد الإلكتروني</label>
+            <input id="email" type="email" required
+              autocomplete="email" placeholder="name@example.com">
+          </div>
+
+          <div class="form-field">
+            <label for="password">كلمة المرور</label>
+            <input id="password" type="password" required
+              minlength="6" autocomplete="current-password"
+              placeholder="كلمة المرور">
+          </div>
+
+          <p id="authError" class="error-message" role="alert"></p>
+
+          <button id="authSubmit" class="primary-button full-button"
+            type="submit">
+            تسجيل الدخول
+          </button>
+        </form>
+
+        <div class="auth-divider"><span>أو</span></div>
+
+        <button id="googleButton" class="secondary-button full-button"
+          type="button">
+          المتابعة باستخدام Google
+        </button>
+      </div>
+
+      <p class="auth-footer">QAREEB Web</p>
+    </section>
+
+    <!-- التطبيق الرئيسي -->
+    <section id="mainView" class="main-view hidden">
+
+      <header class="top-header">
+        <div class="header-brand">
+          <div class="mini-logo">Q</div>
+          <div>
+            <strong>QAREEB</strong>
+            <small id="headerWelcome">أهلاً بك</small>
+          </div>
+        </div>
+
+        <button id="headerProfileButton" class="icon-button"
+          type="button" aria-label="الملف الشخصي">
+          ♙
+        </button>
+      </header>
+
+      <main class="main-content">
+
+        <!-- الرئيسية -->
+        <section id="homePage" class="app-page active">
+          <div class="welcome-card">
+            <span class="welcome-label">مرحباً بعودتك</span>
+            <h2 id="homeWelcome">أهلاً بك في QAREEB</h2>
+            <p>المسافات ما تمنع التواصل.</p>
+
+            <div class="username-badge" id="homeUsername">
+              @username
+            </div>
+
+            <button id="homeSearchButton" class="light-button"
+              type="button">
+              ابحث عن شخص
+            </button>
+          </div>
+
+          <div class="section-title">
+            <h3>اختصاراتك</h3>
+          </div>
+
+          <div class="shortcut-grid">
+            <button class="shortcut-card" data-page="chatsPage" type="button">
+              <span class="shortcut-icon">▤</span>
+              <strong>رسائلي</strong>
+              <small>محادثاتك</small>
+            </button>
+
+            <button class="shortcut-card" data-page="searchPage" type="button">
+              <span class="shortcut-icon">⌕</span>
+              <strong>بحث عن شخص</strong>
+              <small>اكتشف حسابات</small>
+            </button>
+
+            <button class="shortcut-card" data-page="groupsPage" type="button">
+              <span class="shortcut-icon">♧</span>
+              <strong>المجموعات</strong>
+              <small>تواصل جماعي</small>
+            </button>
+
+            <button class="shortcut-card" data-page="accountPage" type="button">
+              <span class="shortcut-icon">♙</span>
+              <strong>ملفي</strong>
+              <small>حسابك وإعداداتك</small>
+            </button>
+          </div>
+
+          <div class="section-title">
+            <h3>آخر محادثاتك</h3>
+            <button class="text-button" data-page="chatsPage" type="button">
+              عرض الكل
+            </button>
+          </div>
+
+          <div id="homeRecentChats" class="chat-list">
+            <div class="empty-state">
+              <span>▤</span>
+              <p>محادثاتك الجديدة راح تظهر هنا.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- المحادثات -->
+        <section id="chatsPage" class="app-page">
+          <div class="page-heading">
+            <h2>رسائلي</h2>
+            <p>كل محادثاتك بمكان واحد.</p>
+          </div>
+
+          <div class="search-box">
+            <span>⌕</span>
+            <input id="chatFilter" type="search"
+              placeholder="ابحث بمحادثاتك...">
+          </div>
+
+          <div class="filter-tabs">
+            <button class="filter-tab active" data-chat-filter="all"
+              type="button">الكل</button>
+            <button class="filter-tab" data-chat-filter="favorites"
+              type="button">المفضلة</button>
+            <button class="filter-tab" data-chat-filter="archived"
+              type="button">الأرشيف</button>
+          </div>
+
+          <div id="chatList" class="chat-list">
+            <div class="empty-state">
+              <span>▤</span>
+              <p>ما عندك محادثات حالياً.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- البحث عن المستخدمين -->
+        <section id="searchPage" class="app-page">
+          <div class="page-heading">
+            <h2>اكتشف الأشخاص</h2>
+            <p>ابحث عن أي حساب QAREEB باستخدام اليوزر.</p>
+          </div>
+
+          <div class="search-panel">
+            <label for="searchUsername">بحث عن شخص</label>
+            <div class="search-row">
+              <input id="searchUsername" type="text" dir="ltr"
+                autocomplete="off" placeholder="@username">
+              <button id="searchButton" class="primary-button"
+                type="button">ابحث</button>
+            </div>
+            <p id="searchMessage" class="message-info" role="status"></p>
+          </div>
+
+          <div id="searchResult" class="search-results"></div>
+
+          <div class="nearby-panel">
+            <div class="nearby-icon">⌖</div>
+            <div>
+              <h3>الأشخاص القريبون</h3>
+              <p>الاتصال القريب بدون إنترنت غير متاح في نسخة الويب حالياً.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- المجموعات -->
+        <section id="groupsPage" class="app-page">
+          <div class="page-heading">
+            <h2>المجموعات</h2>
+            <p>تواصل مع أكثر من شخص في مكان واحد.</p>
+          </div>
+
+          <div class="group-actions">
+            <button id="createGroupButton" class="primary-button"
+              type="button">إنشاء مجموعة</button>
+            <button id="joinGroupButton" class="secondary-button"
+              type="button">الانضمام لمجموعة</button>
+          </div>
+
+          <div id="groupsList" class="group-list">
+            <div class="empty-state">
+              <span>♧</span>
+              <p>ما عندك مجموعات حالياً.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- الحساب والإعدادات -->
+        <section id="accountPage" class="app-page">
+          <div class="page-heading">
+            <h2>ملفي الشخصي</h2>
+            <p>إدارة حسابك وخصوصيتك.</p>
+          </div>
+
+          <div class="profile-card">
+            <div id="profileAvatar" class="profile-avatar">Q</div>
+            <h3 id="profileName">مستخدم QAREEB</h3>
+            <p id="profileUsername" dir="ltr">@username</p>
+          </div>
+
+          <div class="settings-list">
+            <button id="editProfileButton" class="setting-item" type="button">
+              <span>✎</span>
+              <div><strong>تعديل الملف الشخصي</strong>
+                <small>تغيير الاسم الظاهر</small></div>
+              <b>‹</b>
+            </button>
+
+            <button id="blockedUsersButton" class="setting-item" type="button">
+              <span>⊘</span>
+              <div><strong>الحسابات المحظورة</strong>
+                <small>إدارة قائمة الحظر</small></div>
+              <b>‹</b>
+            </button>
+
+            <div class="setting-item">
+              <span>◉</span>
+              <div><strong>إخفاء آخر ظهور</strong>
+                <small>التحكم بخصوصية ظهورك</small></div>
+              <input id="hideLastSeen" type="checkbox">
+            </div>
+
+            <button id="logoutButton" class="setting-item logout-item"
+              type="button">
+              <span>↪</span>
+              <div><strong>تسجيل الخروج</strong>
+                <small>الخروج من حسابك</small></div>
+              <b>‹</b>
+            </button>
+          </div>
+        </section>
+
+      </main>
+
+      <!-- شريط التنقل -->
+      <nav class="bottom-nav">
+        <button class="nav-item active" data-page="homePage" type="button">
+          <span>⌂</span><small>الرئيسية</small>
+        </button>
+        <button class="nav-item" data-page="chatsPage" type="button">
+          <span>▤</span><small>رسائلي</small>
+        </button>
+        <button class="nav-item" data-page="searchPage" type="button">
+          <span>⌕</span><small>اكتشف</small>
+        </button>
+        <button class="nav-item" data-page="groupsPage" type="button">
+          <span>♧</span><small>المجموعات</small>
+        </button>
+        <button class="nav-item" data-page="accountPage" type="button">
+          <span>♙</span><small>ملفي</small>
+        </button>
+      </nav>
+    </section>
+
+    <!-- شاشة المحادثة -->
+    <section id="chatView" class="chat-view hidden">
+      <header class="chat-header">
+        <button id="backButton" class="back-button"
+          type="button" aria-label="رجوع">›</button>
+
+        <div id="chatAvatar" class="chat-avatar">Q</div>
+
+        <div class="chat-user-info">
+          <strong id="chatName">المستخدم</strong>
+          <small id="chatUsername">@username</small>
+        </div>
+
+        <span class="online-indicator">عبر الإنترنت</span>
+      </header>
+
+      <div id="messages" class="messages">
+        <div class="empty-state">
+          <p>ابدأ المحادثة برسالة جديدة.</p>
+        </div>
+      </div>
+
+      <div id="replyPreview" class="reply-preview hidden">
+        <span id="replyText"></span>
+        <button id="cancelReplyButton" type="button">×</button>
+      </div>
+
+      <form id="sendForm" class="message-composer">
+        <input id="messageInput" type="text" maxlength="4000"
+          autocomplete="off" placeholder="اكتب رسالة..." required>
+        <button id="sendButton" type="submit" aria-label="إرسال">
+          ➤
+        </button>
+      </form>
+    </section>
+
+    <!-- نافذة عامة -->
+    <div id="modalOverlay" class="modal-overlay hidden">
+      <div id="modalBox" class="modal-box">
+        <button id="closeModalButton" class="modal-close"
+          type="button">×</button>
+        <div id="modalContent"></div>
+      </div>
+    </div>
+
+    <!-- رسالة التنبيه -->
+    <div id="toast" class="toast" role="status"></div>
+
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
