@@ -471,7 +471,7 @@ jobs:
             runner_target = project.targets.find { |target| target.name == 'Runner' }
             runner_target.resources_build_phase.add_file_reference(file_ref)
             project.save
-            RUBY
+          RUBY
             cd ..
           else
             echo "::warning::Missing GOOGLE_SERVICE_INFO_PLIST_BASE64. Build may complete, but Firebase will not initialize on iPhone until GoogleService-Info.plist is added."
