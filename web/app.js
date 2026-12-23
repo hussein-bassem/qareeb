@@ -25,6 +25,7 @@ import {
   onSnapshot,
   getDocs,
   addDoc,
+  deleteDoc,
   arrayUnion,
   writeBatch,
   serverTimestamp,
@@ -60,6 +61,12 @@ let unsubscribeMessages = null;
 let isSignup = false;
 let chatFilter = "all";
 let allChats = [];
+let replyTarget = null;
+let messageCache = [];
+let chatSearchTerm = "";
+let typingTimer = null;
+let unsubscribeTyping = null;
+let typingWriteTimer = null;
 
 let favorites = new Set(
   JSON.parse(localStorage.getItem("qareeb_favorites") || "[]")
@@ -585,80 +592,170 @@ async function openChat(profile) {
 }
 
 /* Messages listener */
-
-function startMessageListener() {
-  if (unsubscribeMessages) unsubscribeMessages();
-
-  const messagesRef = activeGroup
+function activeMessagesRef() {
+  return activeGroup
     ? collection(db, "groups", activeGroup.id, "messages")
     : collection(db, "conversations", activeConversation, "messages");
-
-  const messagesQuery = query(
-    messagesRef,
-    orderBy("createdAt", "asc")
-  );
-
-  unsubscribeMessages = onSnapshot(
-    messagesQuery,
-    snapshot => {
-      const container = $("messages");
-      container.replaceChildren();
-
-      if (snapshot.empty) {
-        const empty = document.createElement("div");
-        empty.className = "empty-state";
-        empty.textContent = "ابدأ المحادثة برسالة جديدة.";
-        container.append(empty);
-        return;
-      }
-
-      snapshot.forEach(messageDoc => {
-        renderMessage(messageDoc.data());
-      });
-
-      container.scrollTop = container.scrollHeight;
-    },
-    error => {
-      console.error(error);
-      toast("تعذر تحميل الرسائل. تحقق من قواعد Firestore.");
-    }
-  );
 }
 
-/* Render message */
+function startMessageListener() {
+  installChatSearch();
+  if (unsubscribeMessages) unsubscribeMessages();
+  const messagesQuery = query(activeMessagesRef(), orderBy("createdAt", "asc"));
+  unsubscribeMessages = onSnapshot(messagesQuery, snapshot => {
+    messageCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderMessages();
+  }, error => {
+    console.error(error);
+    toast("تعذر تحميل الرسائل. تحقق من قواعد Firestore.");
+  });
+  startTypingListener();
+}
+
+function renderMessages() {
+  const container = $("messages");
+  if (!container) return;
+  container.replaceChildren();
+  const term = chatSearchTerm.trim().toLowerCase();
+  const visible = messageCache.filter(m => !term || safeText(m.text).toLowerCase().includes(term));
+  if (!visible.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = term ? "ماكو رسائل تطابق البحث." : "ابدأ المحادثة برسالة جديدة.";
+    container.append(empty);
+    return;
+  }
+  visible.forEach(renderMessage);
+  container.scrollTop = container.scrollHeight;
+}
 
 function renderMessage(message) {
   const container = $("messages");
-
   const mine = message.senderUid === currentUser.uid;
-
   const bubble = document.createElement("div");
-
-  bubble.style.maxWidth = "82%";
+  bubble.style.maxWidth = "86%";
   bubble.style.width = "fit-content";
   bubble.style.padding = "11px 14px";
   bubble.style.borderRadius = "17px";
   bubble.style.marginInlineStart = mine ? "auto" : "0";
   bubble.style.marginInlineEnd = mine ? "0" : "auto";
-  bubble.style.background = mine
-    ? "linear-gradient(135deg,#7046ce,#9b78f2)"
-    : "#261c36";
+  bubble.style.marginBottom = "10px";
+  bubble.style.background = mine ? "linear-gradient(135deg,#7046ce,#9b78f2)" : "#261c36";
 
+  if (message.replyTo?.text) {
+    const quoted = document.createElement("div");
+    quoted.textContent = `↪ ${message.replyTo.senderName || "رد على رسالة"}: ${message.replyTo.text}`;
+    quoted.style.cssText = "padding:7px 9px;margin-bottom:7px;border-right:3px solid #d5b8ff;background:#0002;border-radius:8px;font-size:12px;opacity:.9";
+    bubble.append(quoted);
+  }
   const text = document.createElement("div");
   text.textContent = safeText(message.text);
   text.style.whiteSpace = "pre-wrap";
   text.style.overflowWrap = "anywhere";
-
   const time = document.createElement("small");
-  time.textContent = formatTime(message.createdAt);
-  time.style.display = "block";
-  time.style.opacity = ".7";
-  time.style.fontSize = "10px";
-  time.style.marginTop = "4px";
-
+  time.textContent = formatTime(message.createdAt) + (message.editedAt ? " · معدّلة" : "");
+  time.style.cssText = "display:block;opacity:.7;font-size:10px;margin-top:4px";
   bubble.append(text, time);
+
+  const actions = document.createElement("div");
+  actions.style.cssText = "display:flex;gap:7px;flex-wrap:wrap;margin-top:7px";
+  const makeAction = (label, handler) => {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = label;
+    b.style.cssText = "border:0;border-radius:14px;padding:4px 8px;background:#ffffff20;color:inherit;font-size:12px";
+    b.addEventListener("click", handler); actions.append(b);
+  };
+  makeAction("رد", () => setReplyTarget(message));
+  makeAction("❤️", () => toggleReaction(message, "❤️"));
+  makeAction("😂", () => toggleReaction(message, "😂"));
+  makeAction("👍", () => toggleReaction(message, "👍"));
+  makeAction("🔥", () => toggleReaction(message, "🔥"));
+  if (mine) {
+    makeAction("تعديل", () => editMessage(message));
+    makeAction("حذف", () => removeMessage(message));
+  }
+  bubble.append(actions);
+  const reactions = message.reactions || {};
+  const summary = Object.entries(reactions).reduce((acc, [uid, emoji]) => {
+    if (emoji) acc[emoji] = (acc[emoji] || 0) + 1;
+    return acc;
+  }, {});
+  if (Object.keys(summary).length) {
+    const line = document.createElement("div");
+    line.textContent = Object.entries(summary).map(([emoji, count]) => `${emoji} ${count}`).join("   ");
+    line.style.cssText = "font-size:12px;margin-top:6px"; bubble.append(line);
+  }
   container.append(bubble);
 }
+
+function setReplyTarget(message) {
+  replyTarget = { id: message.id, text: safeText(message.text).slice(0, 180), senderName: message.senderName || "مستخدم" };
+  $("replyText").textContent = `الرد على ${replyTarget.senderName}: ${replyTarget.text}`;
+  show($("replyPreview"));
+  $("messageInput").focus();
+}
+
+$("cancelReplyButton")?.addEventListener("click", () => {
+  replyTarget = null; hide($("replyPreview"));
+});
+
+async function toggleReaction(message, emoji) {
+  try {
+    const ref = doc(activeMessagesRef(), message.id);
+    const existing = message.reactions?.[currentUser.uid];
+    await updateDoc(ref, { [`reactions.${currentUser.uid}`]: existing === emoji ? "" : emoji });
+  } catch (error) { console.error(error); toast("تعذر تسجيل التفاعل. قد تحتاج تحديث قواعد Firestore."); }
+}
+
+async function editMessage(message) {
+  const next = prompt("عدّل رسالتك:", safeText(message.text));
+  if (next === null) return;
+  const text = next.trim();
+  if (!text || text.length > 4000) return toast("الرسالة لازم تكون بين حرف واحد و4000 حرف.");
+  try { await updateDoc(doc(activeMessagesRef(), message.id), { text, editedAt: serverTimestamp() }); }
+  catch (error) { console.error(error); toast("تعذر تعديل الرسالة."); }
+}
+
+async function removeMessage(message) {
+  if (!confirm("تريد حذف هذه الرسالة؟")) return;
+  try { await deleteDoc(doc(activeMessagesRef(), message.id)); }
+  catch (error) { console.error(error); toast("تعذر حذف الرسالة."); }
+}
+
+/* البحث داخل المحادثة */
+function installChatSearch() {
+  if ($("chatMessageSearch")) return;
+  const input = document.createElement("input");
+  input.id = "chatMessageSearch"; input.type = "search"; input.placeholder = "ابحث داخل هذه المحادثة...";
+  input.style.cssText = "width:calc(100% - 24px);margin:8px 12px;padding:10px;border-radius:12px;border:1px solid #59456f;background:#21182d;color:white;box-sizing:border-box";
+  input.addEventListener("input", () => { chatSearchTerm = input.value; renderMessages(); });
+  $("chatView").insertBefore(input, $("messages"));
+}
+
+/* مؤشر الكتابة عبر Firestore */
+function typingCollectionRef() {
+  return activeGroup ? collection(db, "groups", activeGroup.id, "typing") : collection(db, "conversations", activeConversation, "typing");
+}
+function startTypingListener() {
+  if (unsubscribeTyping) unsubscribeTyping();
+  const ref = typingCollectionRef();
+  unsubscribeTyping = onSnapshot(ref, snap => {
+    const someone = snap.docs.some(d => d.id !== currentUser.uid && d.data().isTyping === true);
+    const status = $("typingStatus");
+    if (status) status.textContent = someone ? "يكتب الآن..." : "";
+  }, err => console.warn("typing listener", err));
+}
+async function writeTyping(isTyping) {
+  if (!currentUser || (!activeConversation && !activeGroup)) return;
+  try {
+    await setDoc(doc(typingCollectionRef(), currentUser.uid), { uid: currentUser.uid, isTyping, updatedAt: serverTimestamp() });
+  } catch (err) { console.warn("typing write", err); }
+}
+
+$("messageInput")?.addEventListener("input", () => {
+  if (typingWriteTimer) clearTimeout(typingWriteTimer);
+  writeTyping(true);
+  typingWriteTimer = setTimeout(() => writeTyping(false), 1800);
+});
 
 /* Send message */
 
@@ -681,8 +778,10 @@ $("sendForm").addEventListener("submit", async event => {
     await addDoc(messagesRef, {
       senderUid: currentUser.uid,
       senderName: currentProfile.displayName,
-      senderUsername: currentProfile.username || "",
+      ...(activeGroup ? { senderUsername: currentProfile.username || "" } : {}),
       text,
+      ...(replyTarget ? { replyTo: replyTarget } : {}),
+      reactions: {},
       createdAt: serverTimestamp()
     });
 
@@ -697,6 +796,8 @@ $("sendForm").addEventListener("submit", async event => {
     }
 
     $("messageInput").value = "";
+    replyTarget = null; hide($("replyPreview"));
+    writeTyping(false);
 
   } catch (error) {
     console.error(error);
@@ -709,10 +810,11 @@ $("sendForm").addEventListener("submit", async event => {
 /* Back from chat */
 
 $("backButton").addEventListener("click", () => {
-  if (unsubscribeMessages) {
-    unsubscribeMessages();
-    unsubscribeMessages = null;
-  }
+  if (unsubscribeMessages) { unsubscribeMessages(); unsubscribeMessages = null; }
+  if (unsubscribeTyping) { unsubscribeTyping(); unsubscribeTyping = null; }
+  if (typingWriteTimer) clearTimeout(typingWriteTimer);
+  replyTarget = null; messageCache = []; chatSearchTerm = "";
+  const searchInput = $("chatMessageSearch"); if (searchInput) searchInput.remove();
 
   activeConversation = null;
   activeContact = null;
