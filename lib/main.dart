@@ -2274,6 +2274,29 @@ class _OnlineChatPageState extends State<OnlineChatPage> {
     super.dispose();
   }
 
+  Future<void> _markIncomingStatuses(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    String myUid,
+  ) async {
+    for (final doc in docs) {
+      final data = doc.data();
+      if ((data['senderUid'] ?? '').toString() == myUid) continue;
+
+      try {
+        // وصول الرسالة إلى جهاز المستلم أثناء وجوده متصلاً بالمحادثة.
+        if (data['deliveredAt'] == null) {
+          await doc.reference.update({'deliveredAt': FieldValue.serverTimestamp()});
+        }
+        // فتح هذه الصفحة يعني أن الرسائل الواردة أصبحت مقروءة.
+        if (data['readAt'] == null) {
+          await doc.reference.update({'readAt': FieldValue.serverTimestamp()});
+        }
+      } on FirebaseException {
+        // قد تتغير الرسالة أو صلاحياتها أثناء التحديث؛ لا نوقف عرض المحادثة.
+      }
+    }
+  }
+
   Future<void> send() async {
     final text = controller.text.trim();
     final account = FirebaseAuth.instance.currentUser;
@@ -2375,6 +2398,9 @@ class _OnlineChatPageState extends State<OnlineChatPage> {
                   }
 
                   final docs = snapshot.data?.docs ?? [];
+                  if (account != null && docs.isNotEmpty) {
+                    _markIncomingStatuses(docs, account.uid);
+                  }
                   if (docs.isEmpty) {
                     return const EmptyState(
                       icon: Icons.chat_bubble_outline,
@@ -2404,7 +2430,27 @@ class _OnlineChatPageState extends State<OnlineChatPage> {
                                 : surface2,
                             borderRadius: BorderRadius.circular(17),
                           ),
-                          child: Text(messageText),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Flexible(child: Text(messageText)),
+                              if (mine) ...[
+                                const SizedBox(width: 7),
+                                Icon(
+                                  data['readAt'] != null
+                                      ? Icons.done_all
+                                      : data['deliveredAt'] != null
+                                          ? Icons.done_all
+                                          : Icons.done,
+                                  size: 16,
+                                  color: data['readAt'] != null
+                                      ? const Color(0xFF42A5F5)
+                                      : Colors.white70,
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       );
                     },
