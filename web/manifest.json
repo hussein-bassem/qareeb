@@ -1,0 +1,28 @@
+{
+  "id": "./",
+  "name": "QAREEB | قريب منك",
+  "short_name": "QAREEB",
+  "description": "ابقَ قريباً من الناس المهمين",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#130d1d",
+  "theme_color": "#130d1d",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
