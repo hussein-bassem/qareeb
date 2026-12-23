@@ -1,5 +1,5 @@
 
-name: Build QAREEB Android APK
+name: Build QAREEB Android APK and iOS
 
 on:
   workflow_dispatch:
@@ -418,3 +418,109 @@ jobs:
           name: qareeb-android-apk
           path: build_project/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+
+  build-ios:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.22.0'
+          channel: stable
+          cache: true
+
+      - name: Generate iOS project
+        shell: bash
+        env:
+          GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+        run: |
+          flutter create --platforms=ios --org com.qareeb --project-name app build_ios_project
+
+          cp pubspec.yaml build_ios_project/pubspec.yaml
+
+          rm -rf build_ios_project/lib
+          mkdir -p build_ios_project/lib
+          cp -r lib/. build_ios_project/lib/
+
+          if [ -f pubspec.lock ]; then
+            cp pubspec.lock build_ios_project/pubspec.lock
+          fi
+
+          # Firebase iOS configuration (needed for Firebase at runtime).
+          if [ -n "$GOOGLE_SERVICE_INFO_PLIST_BASE64" ]; then
+            echo "$GOOGLE_SERVICE_INFO_PLIST_BASE64" | base64 --decode > build_ios_project/ios/Runner/GoogleService-Info.plist
+            test -s build_ios_project/ios/Runner/GoogleService-Info.plist
+
+            cd build_ios_project
+            ruby - <<'RUBY'
+            require 'xcodeproj'
+            project_path = 'ios/Runner.xcodeproj'
+            project = Xcodeproj::Project.open(project_path)
+            runner_group = project.main_group.find_subpath('Runner', true)
+            file_ref = runner_group.new_file('GoogleService-Info.plist')
+            runner_target = project.targets.find { |target| target.name == 'Runner' }
+            runner_target.resources_build_phase.add_file_reference(file_ref)
+            project.save
+            RUBY
+            cd ..
+          else
+            echo "::warning::Missing GOOGLE_SERVICE_INFO_PLIST_BASE64. Build may complete, but Firebase will not initialize on iPhone until GoogleService-Info.plist is added."
+          fi
+
+      - name: Configure iOS permissions and deployment target
+        working-directory: build_ios_project
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+
+          plist_path = Path("ios/Runner/Info.plist")
+          with plist_path.open("rb") as f:
+              data = plistlib.load(f)
+
+          data["CFBundleDisplayName"] = "QAREEB"
+          data["NSBluetoothAlwaysUsageDescription"] = "QAREEB uses Bluetooth to discover and connect to nearby devices."
+          data["NSBluetoothPeripheralUsageDescription"] = "QAREEB uses Bluetooth to make this device discoverable to nearby devices."
+          data["NSLocalNetworkUsageDescription"] = "QAREEB uses the local network to discover and communicate with nearby devices."
+          data["NSBonjourServices"] = sorted(set(data.get("NSBonjourServices", []) + ["_qareebchat._tcp"]))
+          data["UIRequiresPersistentWiFi"] = True
+
+          with plist_path.open("wb") as f:
+              plistlib.dump(data, f)
+
+          podfile = Path("ios/Podfile")
+          pod = podfile.read_text()
+          import re
+          if re.search(r"(?m)^platform :ios,", pod):
+              pod = re.sub(r"(?m)^platform :ios,.*$", "platform :ios, '13.0'", pod, count=1)
+          else:
+              pod = "platform :ios, '13.0'\n" + pod
+          podfile.write_text(pod)
+          PY
+
+      - name: Get dependencies
+        working-directory: build_ios_project
+        run: flutter pub get
+
+      - name: Build iOS app (unsigned)
+        working-directory: build_ios_project
+        run: flutter build ios --release --no-codesign
+
+      - name: Package iOS app
+        working-directory: build_ios_project
+        run: |
+          cd build/ios/iphoneos
+          /usr/bin/zip -r "$RUNNER_TEMP/qareeb-ios-app.zip" Runner.app
+
+      - name: Upload iOS build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qareeb-ios-unsigned-app
+          path: ${{ runner.temp }}/qareeb-ios-app.zip
+          if-no-files-found: error
+
