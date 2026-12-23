@@ -25,6 +25,7 @@ import {
   onSnapshot,
   getDocs,
   addDoc,
+  arrayUnion,
   serverTimestamp,
   runTransaction
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -51,6 +52,8 @@ let currentUser = null;
 let currentProfile = null;
 let activeConversation = null;
 let activeContact = null;
+let activeGroup = null;
+let unsubscribeGroups = null;
 let unsubscribeChats = null;
 let unsubscribeMessages = null;
 let isSignup = false;
@@ -355,6 +358,7 @@ onAuthStateChanged(auth, async user => {
 
     if (unsubscribeChats) unsubscribeChats();
     if (unsubscribeMessages) unsubscribeMessages();
+    if (unsubscribeGroups) unsubscribeGroups();
 
     return;
   }
@@ -368,6 +372,7 @@ onAuthStateChanged(auth, async user => {
     show($("mainView"));
 
     startChatListener();
+    startGroupListener();
 
   } catch (error) {
     console.error(error);
@@ -524,6 +529,7 @@ async function openChat(profile) {
   }
 
   try {
+    activeGroup = null;
     const blockedRef = doc(
       db,
       "users",
@@ -582,12 +588,9 @@ async function openChat(profile) {
 function startMessageListener() {
   if (unsubscribeMessages) unsubscribeMessages();
 
-  const messagesRef = collection(
-    db,
-    "conversations",
-    activeConversation,
-    "messages"
-  );
+  const messagesRef = activeGroup
+    ? collection(db, "groups", activeGroup.id, "messages")
+    : collection(db, "conversations", activeConversation, "messages");
 
   const messagesQuery = query(
     messagesRef,
@@ -663,34 +666,34 @@ $("sendForm").addEventListener("submit", async event => {
 
   const text = $("messageInput").value.trim();
 
-  if (!text || !activeConversation || !currentUser) {
+  if (!text || (!activeConversation && !activeGroup) || !currentUser) {
     return;
   }
 
   $("sendButton").disabled = true;
 
   try {
-    const messagesRef = collection(
-      db,
-      "conversations",
-      activeConversation,
-      "messages"
-    );
+    const messagesRef = activeGroup
+      ? collection(db, "groups", activeGroup.id, "messages")
+      : collection(db, "conversations", activeConversation, "messages");
 
     await addDoc(messagesRef, {
       senderUid: currentUser.uid,
       senderName: currentProfile.displayName,
+      senderUsername: currentProfile.username || "",
       text,
       createdAt: serverTimestamp()
     });
 
-    await updateDoc(
-      doc(db, "conversations", activeConversation),
-      {
-        updatedAt: serverTimestamp(),
-        lastMessage: text
-      }
-    );
+    if (!activeGroup) {
+      await updateDoc(
+        doc(db, "conversations", activeConversation),
+        {
+          updatedAt: serverTimestamp(),
+          lastMessage: text
+        }
+      );
+    }
 
     $("messageInput").value = "";
 
@@ -712,6 +715,7 @@ $("backButton").addEventListener("click", () => {
 
   activeConversation = null;
   activeContact = null;
+  activeGroup = null;
 
   hide($("chatView"));
   show($("mainView"));
@@ -1083,6 +1087,7 @@ $("logoutButton").addEventListener("click", async () => {
   try {
     if (unsubscribeChats) unsubscribeChats();
     if (unsubscribeMessages) unsubscribeMessages();
+    if (unsubscribeGroups) unsubscribeGroups();
 
     await signOut(auth);
 
@@ -1094,14 +1099,258 @@ $("logoutButton").addEventListener("click", async () => {
   }
 });
 
-/* Groups placeholder */
+/* Groups */
+
+let allGroups = [];
+
+function startGroupListener() {
+  if (unsubscribeGroups) unsubscribeGroups();
+  if (!currentUser) return;
+
+  const groupsQuery = query(
+    collection(db, "groups"),
+    where("memberUids", "array-contains", currentUser.uid)
+  );
+
+  unsubscribeGroups = onSnapshot(
+    groupsQuery,
+    snapshot => {
+      allGroups = snapshot.docs.map(item => ({
+        id: item.id,
+        ...item.data()
+      }));
+
+      allGroups.sort((a, b) => {
+        const first = a.updatedAt?.toMillis?.() || 0;
+        const second = b.updatedAt?.toMillis?.() || 0;
+        return second - first;
+      });
+
+      renderGroups();
+    },
+    error => {
+      console.error("Groups listener:", error);
+      toast("تعذر تحميل المجموعات. تحقق من قواعد Firestore.");
+    }
+  );
+}
+
+function renderGroups() {
+  const container = $("groupsList");
+  if (!container) return;
+
+  container.replaceChildren();
+
+  if (!allGroups.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.innerHTML = "<span>♧</span><p>ما عندك مجموعات حالياً. أنشئ مجموعة أو انضم لمجموعة.</p>";
+    container.append(empty);
+    return;
+  }
+
+  allGroups.forEach(group => {
+    const card = document.createElement("div");
+    card.className = "setting-item";
+    card.style.cursor = "pointer";
+    card.style.marginBottom = "10px";
+
+    const avatar = document.createElement("span");
+    avatar.className = "profile-avatar";
+    avatar.style.width = "42px";
+    avatar.style.height = "42px";
+    avatar.textContent = safeText(group.name || "م").trim().charAt(0) || "م";
+
+    const details = document.createElement("div");
+    details.style.flex = "1";
+    details.style.minWidth = "0";
+
+    const name = document.createElement("strong");
+    name.textContent = safeText(group.name || "مجموعة");
+
+    const info = document.createElement("small");
+    info.textContent = `${Array.isArray(group.memberUids) ? group.memberUids.length : 0} أعضاء · ${group.isPublic ? "عامة" : "خاصة"}`;
+
+    details.append(name, info);
+
+    const open = document.createElement("button");
+    open.className = "primary-button";
+    open.type = "button";
+    open.textContent = "فتح";
+    open.addEventListener("click", event => {
+      event.stopPropagation();
+      openGroup(group);
+    });
+
+    card.append(avatar, details, open);
+    card.addEventListener("click", () => openGroup(group));
+    container.append(card);
+  });
+}
+
+function showGroupForm(mode) {
+  const isCreate = mode === "create";
+  const content = $("modalContent");
+  content.replaceChildren();
+
+  const title = document.createElement("h2");
+  title.textContent = isCreate ? "إنشاء مجموعة" : "الانضمام لمجموعة";
+
+  const description = document.createElement("p");
+  description.textContent = isCreate
+    ? "أنشئ مساحة تجمعك بأصدقائك."
+    : "أدخل رمز المجموعة الذي وصلك من منشئها.";
+
+  content.append(title, description);
+
+  const form = document.createElement("form");
+  form.style.display = "grid";
+  form.style.gap = "12px";
+
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.maxLength = 40;
+  nameInput.placeholder = "اسم المجموعة";
+  nameInput.required = true;
+  nameInput.className = "form-input";
+
+  const privacyWrap = document.createElement("label");
+  privacyWrap.style.display = isCreate ? "flex" : "none";
+  privacyWrap.style.alignItems = "center";
+  privacyWrap.style.gap = "8px";
+
+  const publicInput = document.createElement("input");
+  publicInput.type = "checkbox";
+  publicInput.checked = true;
+
+  const privacyText = document.createElement("span");
+  privacyText.textContent = "مجموعة عامة (يمكن للأعضاء الانضمام برمزها)";
+  privacyWrap.append(publicInput, privacyText);
+
+  const submit = document.createElement("button");
+  submit.className = "primary-button";
+  submit.type = "submit";
+  submit.textContent = isCreate ? "إنشاء المجموعة" : "انضمام";
+
+  const error = document.createElement("p");
+  error.className = "error-message";
+
+  if (isCreate) {
+    form.append(nameInput, privacyWrap);
+  } else {
+    nameInput.placeholder = "رمز المجموعة";
+    nameInput.dir = "ltr";
+    form.append(nameInput);
+  }
+  form.append(error, submit);
+  content.append(form);
+  show($("modalOverlay"));
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const value = nameInput.value.trim();
+    if (!value) return;
+
+    submit.disabled = true;
+    error.textContent = "";
+
+    try {
+      if (isCreate) {
+        if (value.length < 3) {
+          error.textContent = "اسم المجموعة لازم يكون 3 أحرف على الأقل.";
+          return;
+        }
+
+        const groupRef = doc(collection(db, "groups"));
+        await setDoc(groupRef, {
+          name: value,
+          isPublic: publicInput.checked,
+          creatorUid: currentUser.uid,
+          adminUids: [currentUser.uid],
+          memberUids: [currentUser.uid],
+          inviteCode: groupRef.id,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+
+        hide($("modalOverlay"));
+        toast("تم إنشاء المجموعة بنجاح.");
+        openGroup({
+          id: groupRef.id,
+          name: value,
+          isPublic: publicInput.checked,
+          creatorUid: currentUser.uid,
+          adminUids: [currentUser.uid],
+          memberUids: [currentUser.uid]
+        });
+      } else {
+        const groupId = value.trim();
+        const groupRef = doc(db, "groups", groupId);
+        const groupSnap = await getDoc(groupRef);
+
+        if (!groupSnap.exists()) {
+          error.textContent = "رمز المجموعة غير صحيح أو المجموعة غير موجودة.";
+          return;
+        }
+
+        const group = groupSnap.data();
+        const members = Array.isArray(group.memberUids) ? group.memberUids : [];
+
+        if (members.includes(currentUser.uid)) {
+          hide($("modalOverlay"));
+          openGroup({ id: groupId, ...group });
+          toast("أنت عضو بهذه المجموعة بالفعل.");
+          return;
+        }
+
+        await updateDoc(groupRef, {
+          memberUids: arrayUnion(currentUser.uid),
+          updatedAt: serverTimestamp()
+        });
+
+        hide($("modalOverlay"));
+        toast("تم الانضمام للمجموعة.");
+        openGroup({ id: groupId, ...group, memberUids: [...members, currentUser.uid] });
+      }
+    } catch (error) {
+      console.error("Group action:", error);
+      const code = error.code || "";
+      error && (error.message || code);
+      const msg = code === "permission-denied"
+        ? "صلاحيات Firestore لا تسمح بهذه العملية. راجع قواعد groups."
+        : "تعذر إكمال العملية. تأكد من الرمز واتصال الإنترنت.";
+      const errorBox = form.querySelector(".error-message");
+      if (errorBox) errorBox.textContent = msg;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+function openGroup(group) {
+  if (!currentUser || !group?.id) return;
+
+  activeGroup = group;
+  activeConversation = null;
+  activeContact = null;
+
+  $("chatName").textContent = safeText(group.name || "مجموعة");
+  $("chatUsername").textContent =
+    `${Array.isArray(group.memberUids) ? group.memberUids.length : 0} أعضاء`;
+  $("chatAvatar").textContent =
+    safeText(group.name || "م").trim().charAt(0) || "م";
+
+  hide($("mainView"));
+  show($("chatView"));
+  startMessageListener();
+}
 
 $("createGroupButton").addEventListener("click", () => {
-  toast("ميزة المجموعات قيد التجهيز.");
+  showGroupForm("create");
 });
 
 $("joinGroupButton").addEventListener("click", () => {
-  toast("ميزة الانضمام للمجموعات قيد التجهيز.");
+  showGroupForm("join");
 });
 
 /* Modal */
