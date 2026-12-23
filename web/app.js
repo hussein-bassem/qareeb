@@ -26,6 +26,7 @@ import {
   getDocs,
   addDoc,
   arrayUnion,
+  writeBatch,
   serverTimestamp,
   runTransaction
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -1173,6 +1174,26 @@ function renderGroups() {
 
     details.append(name, info);
 
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.gap = "6px";
+    actions.style.flexWrap = "wrap";
+
+    const copyCode = document.createElement("button");
+    copyCode.className = "secondary-button";
+    copyCode.type = "button";
+    copyCode.textContent = "نسخ الرمز";
+    copyCode.addEventListener("click", async event => {
+      event.stopPropagation();
+      const code = safeText(group.inviteCode || group.id);
+      try {
+        await navigator.clipboard.writeText(code);
+        toast("تم نسخ رمز الدعوة.");
+      } catch (_) {
+        toast(`رمز الدعوة: ${code}`);
+      }
+    });
+
     const open = document.createElement("button");
     open.className = "primary-button";
     open.type = "button";
@@ -1182,7 +1203,8 @@ function renderGroups() {
       openGroup(group);
     });
 
-    card.append(avatar, details, open);
+    actions.append(copyCode, open);
+    card.append(avatar, details, actions);
     card.addEventListener("click", () => openGroup(group));
     container.append(card);
   });
@@ -1262,7 +1284,10 @@ function showGroupForm(mode) {
         }
 
         const groupRef = doc(collection(db, "groups"));
-        await setDoc(groupRef, {
+        const inviteRef = doc(db, "inviteCodes", groupRef.id);
+        const batch = writeBatch(db);
+
+        batch.set(groupRef, {
           name: value,
           isPublic: publicInput.checked,
           creatorUid: currentUser.uid,
@@ -1273,44 +1298,59 @@ function showGroupForm(mode) {
           updatedAt: serverTimestamp()
         });
 
+        // Create the invite-code index atomically with the group.
+        batch.set(inviteRef, {
+          groupId: groupRef.id,
+          creatorUid: currentUser.uid,
+          createdAt: serverTimestamp()
+        });
+
+        await batch.commit();
+
         hide($("modalOverlay"));
-        toast("تم إنشاء المجموعة بنجاح.");
+        toast(`تم إنشاء المجموعة. رمز الدعوة: ${groupRef.id}`);
         openGroup({
           id: groupRef.id,
           name: value,
           isPublic: publicInput.checked,
           creatorUid: currentUser.uid,
           adminUids: [currentUser.uid],
-          memberUids: [currentUser.uid]
+          memberUids: [currentUser.uid],
+          inviteCode: groupRef.id
         });
       } else {
-        const groupId = value.trim();
+        const inviteCode = value.trim();
+        const inviteSnap = await getDoc(doc(db, "inviteCodes", inviteCode));
+
+        if (!inviteSnap.exists()) {
+          error.textContent = "رمز الدعوة غير صحيح أو لم يعد متاحاً.";
+          return;
+        }
+
+        const groupId = inviteSnap.data().groupId;
+        if (!groupId) {
+          error.textContent = "رمز الدعوة غير صالح.";
+          return;
+        }
+
         const groupRef = doc(db, "groups", groupId);
-        const groupSnap = await getDoc(groupRef);
 
-        if (!groupSnap.exists()) {
-          error.textContent = "رمز المجموعة غير صحيح أو المجموعة غير موجودة.";
-          return;
-        }
-
-        const group = groupSnap.data();
-        const members = Array.isArray(group.memberUids) ? group.memberUids : [];
-
-        if (members.includes(currentUser.uid)) {
-          hide($("modalOverlay"));
-          openGroup({ id: groupId, ...group });
-          toast("أنت عضو بهذه المجموعة بالفعل.");
-          return;
-        }
-
+        // arrayUnion is safe for repeated attempts and Firestore rules
+        // verify the invite document before allowing private-group joins.
         await updateDoc(groupRef, {
           memberUids: arrayUnion(currentUser.uid),
           updatedAt: serverTimestamp()
         });
 
+        const groupSnap = await getDoc(groupRef);
+        if (!groupSnap.exists()) {
+          error.textContent = "المجموعة لم تعد موجودة.";
+          return;
+        }
+
         hide($("modalOverlay"));
         toast("تم الانضمام للمجموعة.");
-        openGroup({ id: groupId, ...group, memberUids: [...members, currentUser.uid] });
+        openGroup({ id: groupId, ...groupSnap.data() });
       }
     } catch (error) {
       console.error("Group action:", error);
