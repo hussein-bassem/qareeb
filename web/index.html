@@ -9,7 +9,7 @@
   <title>QAREEB | قريب منك</title>
   <link rel="stylesheet" href="./styles.css">
   <link rel="manifest" href="./manifest.json">
-  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
 </head>
 
 <body>
@@ -369,13 +369,13 @@
 
   <script type="module" src="./app.js"></script>
 
-  <!-- تسجيل Service Worker لدعم تثبيت QAREEB كـ PWA -->
+  <!-- تسجيل Service Worker لتفعيل خصائص PWA -->
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
         navigator.serviceWorker.register("./service-worker.js")
           .catch((error) => {
-            console.error("QAREEB Service Worker registration failed:", error);
+            console.error("QAREEB Service Worker:", error);
           });
       });
     }
