@@ -1,8 +1,13 @@
-
 name: Build QAREEB Android APK and iOS
 
 on:
   workflow_dispatch:
+    inputs:
+      build_ios:
+        description: 'Build iOS only when requested'
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -420,6 +425,7 @@ jobs:
           if-no-files-found: error
 
   build-ios:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_ios == true
     runs-on: macos-latest
 
     steps:
