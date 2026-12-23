@@ -456,25 +456,30 @@ jobs:
             cp pubspec.lock build_ios_project/pubspec.lock
           fi
 
-          # Firebase iOS configuration (needed for Firebase at runtime).
+          # Firebase iOS configuration: use the GitHub secret first, then the
+          # plist committed at the repository root as a fallback.
           if [ -n "$GOOGLE_SERVICE_INFO_PLIST_BASE64" ]; then
             echo "$GOOGLE_SERVICE_INFO_PLIST_BASE64" | base64 --decode > build_ios_project/ios/Runner/GoogleService-Info.plist
-            test -s build_ios_project/ios/Runner/GoogleService-Info.plist
+          elif [ -f "GoogleService-Info.plist" ]; then
+            cp "GoogleService-Info.plist" build_ios_project/ios/Runner/GoogleService-Info.plist
+          else
+            echo "::warning::GoogleService-Info.plist is missing. Firebase will not initialize on iPhone."
+          fi
 
+          if [ -f build_ios_project/ios/Runner/GoogleService-Info.plist ]; then
+            test -s build_ios_project/ios/Runner/GoogleService-Info.plist
             cd build_ios_project
             ruby - <<'RUBY'
-            require 'xcodeproj'
-            project_path = 'ios/Runner.xcodeproj'
-            project = Xcodeproj::Project.open(project_path)
-            runner_group = project.main_group.find_subpath('Runner', true)
-            file_ref = runner_group.new_file('GoogleService-Info.plist')
-            runner_target = project.targets.find { |target| target.name == 'Runner' }
-            runner_target.resources_build_phase.add_file_reference(file_ref)
-            project.save
+          require 'xcodeproj'
+          project_path = 'ios/Runner.xcodeproj'
+          project = Xcodeproj::Project.open(project_path)
+          runner_group = project.main_group.find_subpath('Runner', true)
+          file_ref = runner_group.new_file('GoogleService-Info.plist')
+          runner_target = project.targets.find { |target| target.name == 'Runner' }
+          runner_target.resources_build_phase.add_file_reference(file_ref)
+          project.save
           RUBY
             cd ..
-          else
-            echo "::warning::Missing GOOGLE_SERVICE_INFO_PLIST_BASE64. Build may complete, but Firebase will not initialize on iPhone until GoogleService-Info.plist is added."
           fi
 
       - name: Configure iOS permissions and deployment target
@@ -500,14 +505,54 @@ jobs:
               plistlib.dump(data, f)
 
           podfile = Path("ios/Podfile")
-          pod = podfile.read_text()
           import re
+
+          # Create a standard Flutter Podfile if the generated project lacks one.
+          if not podfile.exists():
+              podfile.write_text("""platform :ios, '13.0'
+          ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+
+          project 'Runner', {
+            'Debug' => :debug,
+            'Profile' => :release,
+            'Release' => :release,
+          }
+
+          def flutter_root
+            generated_xcode_build_settings_path = File.expand_path(File.join('..', 'Flutter', 'Generated.xcconfig'), __FILE__)
+            unless File.exist?(generated_xcode_build_settings_path)
+              raise "#{generated_xcode_build_settings_path} must exist. Run flutter pub get first"
+            end
+            File.foreach(generated_xcode_build_settings_path) do |line|
+              matches = line.match(/FLUTTER_ROOT=(.*)/)
+              return matches[1].strip if matches
+            end
+            raise "FLUTTER_ROOT not found in Generated.xcconfig"
+          end
+
+          require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
+
+          flutter_ios_podfile_setup
+
+          target 'Runner' do
+            use_frameworks!
+            use_modular_headers!
+            flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+          end
+
+          post_install do |installer|
+            installer.pods_project.targets.each do |target|
+              flutter_additional_ios_build_settings(target)
+            end
+          end
+          """)
+
+          pod = podfile.read_text()
           if re.search(r"(?m)^platform :ios,", pod):
               pod = re.sub(r"(?m)^platform :ios,.*$", "platform :ios, '13.0'", pod, count=1)
           else:
-              pod = "platform :ios, '13.0'\n" + pod
+              pod = "platform :ios, '13.0'\\n" + pod
           podfile.write_text(pod)
-          PY
 
       - name: Get dependencies
         working-directory: build_ios_project
