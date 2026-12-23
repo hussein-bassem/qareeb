@@ -76,6 +76,26 @@ let archived = new Set(
   JSON.parse(localStorage.getItem("qareeb_archived") || "[]")
 );
 
+let muted = new Set(
+  JSON.parse(localStorage.getItem("qareeb_muted") || "[]")
+);
+
+let pinnedMessages = JSON.parse(
+  localStorage.getItem("qareeb_pinned_messages") || "{}"
+);
+
+let chatBackgrounds = JSON.parse(
+  localStorage.getItem("qareeb_chat_backgrounds") || "{}"
+);
+
+const CHAT_BACKGROUNDS = [
+  { name: "ليلي", value: "linear-gradient(160deg,#171020,#251a35)" },
+  { name: "بنفسجي", value: "linear-gradient(160deg,#24143d,#39215b)" },
+  { name: "وردي", value: "linear-gradient(160deg,#35172f,#51213f)" },
+  { name: "أزرق", value: "linear-gradient(160deg,#142438,#1d3852)" },
+  { name: "داكن", value: "linear-gradient(160deg,#151515,#242424)" }
+];
+
 /* Helpers */
 
 const $ = id => document.getElementById(id);
@@ -120,6 +140,99 @@ function saveLocalSets() {
     "qareeb_archived",
     JSON.stringify([...archived])
   );
+  localStorage.setItem("qareeb_muted", JSON.stringify([...muted]));
+  localStorage.setItem("qareeb_pinned_messages", JSON.stringify(pinnedMessages));
+  localStorage.setItem("qareeb_chat_backgrounds", JSON.stringify(chatBackgrounds));
+}
+
+function activeChatKey() {
+  if (activeGroup?.id) return `group:${activeGroup.id}`;
+  return activeConversation || null;
+}
+
+function refreshChatTools() {
+  const key = activeChatKey();
+  const toolbar = $("chatTools");
+  if (!toolbar) return;
+  toolbar.classList.toggle("hidden", !key || !activeConversation);
+  if (!key || !activeConversation) return;
+  $("favoriteChatButton").textContent = favorites.has(key) ? "★ بالمفضلة" : "☆ المفضلة";
+  $("archiveChatButton").textContent = archived.has(key) ? "إلغاء الأرشفة" : "أرشفة";
+  $("muteChatButton").textContent = muted.has(key) ? "إلغاء الكتم" : "كتم";
+}
+
+function applyChatBackground() {
+  const messages = $("messages");
+  if (!messages) return;
+  const key = activeChatKey();
+  messages.style.background = key && chatBackgrounds[key]
+    ? chatBackgrounds[key]
+    : "transparent";
+  messages.style.borderRadius = "14px";
+  messages.style.transition = "background .2s ease";
+}
+
+function renderPinnedBanner() {
+  const banner = $("pinnedMessageBanner");
+  if (!banner) return;
+  const key = activeChatKey();
+  const pinnedId = key ? pinnedMessages[key] : null;
+  const message = pinnedId ? messageCache.find(item => item.id === pinnedId) : null;
+  banner.replaceChildren();
+  if (!message) { banner.classList.add("hidden"); return; }
+  const jump = document.createElement("button");
+  jump.type = "button";
+  jump.textContent = `📌 مثبتة: ${safeText(message.text).slice(0, 110)}`;
+  jump.style.cssText = "width:100%;text-align:right;padding:10px 13px;border:0;border-radius:12px;background:#35234d;color:#fff;margin:7px 0;cursor:pointer";
+  jump.addEventListener("click", () => {
+    const target = document.getElementById(`message-${message.id}`);
+    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+  banner.append(jump);
+  banner.classList.remove("hidden");
+}
+
+function toggleFavoriteById(id) {
+  if (favorites.has(id)) favorites.delete(id); else favorites.add(id);
+  saveLocalSets(); refreshChatTools(); renderChats();
+}
+
+function toggleArchiveById(id) {
+  if (archived.has(id)) archived.delete(id); else archived.add(id);
+  saveLocalSets(); refreshChatTools(); renderChats();
+}
+
+function toggleMuteById(id) {
+  if (muted.has(id)) { muted.delete(id); toast("تم إلغاء كتم المحادثة."); }
+  else { muted.add(id); toast("تم كتم المحادثة."); }
+  saveLocalSets(); refreshChatTools(); renderChats();
+}
+
+function changeChatBackground() {
+  if (!activeConversation) return;
+  const choices = CHAT_BACKGROUNDS.map((item, index) => `${index + 1}. ${item.name}`).join("\n");
+  const answer = prompt(`اختر خلفية المحادثة برقم من 1 إلى ${CHAT_BACKGROUNDS.length}:\n${choices}\n0. الافتراضية`);
+  if (answer === null) return;
+  const choice = Number(answer);
+  const key = activeChatKey();
+  if (choice === 0) delete chatBackgrounds[key];
+  else if (Number.isInteger(choice) && choice >= 1 && choice <= CHAT_BACKGROUNDS.length) chatBackgrounds[key] = CHAT_BACKGROUNDS[choice - 1].value;
+  else return toast("اختيار الخلفية غير صحيح.");
+  saveLocalSets(); applyChatBackground();
+  toast("تم تحديث خلفية المحادثة.");
+}
+
+function pinMessage(message) {
+  const key = activeChatKey();
+  if (!key) return;
+  if (pinnedMessages[key] === message.id) {
+    delete pinnedMessages[key];
+    toast("تم إلغاء تثبيت الرسالة.");
+  } else {
+    pinnedMessages[key] = message.id;
+    toast("تم تثبيت الرسالة أعلى المحادثة.");
+  }
+  saveLocalSets(); renderPinnedBanner(); renderMessages();
 }
 
 function show(element) {
@@ -582,6 +695,8 @@ async function openChat(profile) {
 
     hide($("mainView"));
     show($("chatView"));
+    refreshChatTools();
+    applyChatBackground();
 
     startMessageListener();
 
@@ -605,6 +720,7 @@ function startMessageListener() {
   unsubscribeMessages = onSnapshot(messagesQuery, snapshot => {
     messageCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
     renderMessages();
+    renderPinnedBanner();
   }, error => {
     console.error(error);
     toast("تعذر تحميل الرسائل. تحقق من قواعد Firestore.");
@@ -626,6 +742,8 @@ function renderMessages() {
     return;
   }
   visible.forEach(renderMessage);
+  renderPinnedBanner();
+  applyChatBackground();
   container.scrollTop = container.scrollHeight;
 }
 
@@ -633,6 +751,7 @@ function renderMessage(message) {
   const container = $("messages");
   const mine = message.senderUid === currentUser.uid;
   const bubble = document.createElement("div");
+  bubble.id = `message-${message.id}`;
   bubble.style.maxWidth = "86%";
   bubble.style.width = "fit-content";
   bubble.style.padding = "11px 14px";
@@ -665,6 +784,7 @@ function renderMessage(message) {
     b.addEventListener("click", handler); actions.append(b);
   };
   makeAction("رد", () => setReplyTarget(message));
+  makeAction(pinnedMessages[activeChatKey()] === message.id ? "إلغاء التثبيت" : "تثبيت", () => pinMessage(message));
   makeAction("❤️", () => toggleReaction(message, "❤️"));
   makeAction("😂", () => toggleReaction(message, "😂"));
   makeAction("👍", () => toggleReaction(message, "👍"));
@@ -822,6 +942,7 @@ $("backButton").addEventListener("click", () => {
 
   hide($("chatView"));
   show($("mainView"));
+  refreshChatTools();
 
   renderChats();
 });
@@ -953,34 +1074,47 @@ function createChatCard(chat, profile) {
   const card = document.createElement("div");
   card.className = "setting-item";
   card.style.cursor = "pointer";
+  card.style.flexWrap = "wrap";
 
   const avatar = document.createElement("span");
-  avatar.textContent =
-    safeText(profile.displayName || "Q").charAt(0);
+  avatar.textContent = safeText(profile.displayName || "Q").charAt(0);
 
   const details = document.createElement("div");
   details.style.flex = "1";
+  details.style.minWidth = "110px";
 
   const name = document.createElement("strong");
   name.textContent = safeText(profile.displayName);
 
   const last = document.createElement("small");
   last.textContent = safeText(chat.lastMessage || "ابدأ المحادثة");
-
   details.append(name, last);
 
   const open = document.createElement("button");
   open.className = "primary-button";
   open.textContent = "فتح";
-  open.addEventListener("click", event => {
-    event.stopPropagation();
-    openChat(profile);
-  });
+  open.addEventListener("click", event => { event.stopPropagation(); openChat(profile); });
 
-  card.append(avatar, details, open);
+  const actions = document.createElement("div");
+  actions.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;width:100%;margin-top:6px";
+  const smallAction = (label, handler) => {
+    const button = document.createElement("button");
+    button.type = "button"; button.textContent = label;
+    button.style.cssText = "border:1px solid #70578e;border-radius:12px;padding:5px 9px;background:#ffffff0d;color:inherit;font-size:11px";
+    button.addEventListener("click", event => { event.stopPropagation(); handler(); });
+    actions.append(button);
+  };
+  smallAction(favorites.has(chat.id) ? "★" : "☆", () => toggleFavoriteById(chat.id));
+  smallAction(archived.has(chat.id) ? "إلغاء الأرشفة" : "أرشفة", () => toggleArchiveById(chat.id));
+  smallAction(muted.has(chat.id) ? "إلغاء الكتم" : "كتم", () => toggleMuteById(chat.id));
+  if (muted.has(chat.id)) {
+    const mutedLabel = document.createElement("small");
+    mutedLabel.textContent = "مكتومة"; mutedLabel.style.color = "#c9a9ff";
+    actions.append(mutedLabel);
+  }
 
+  card.append(avatar, details, open, actions);
   card.addEventListener("click", () => openChat(profile));
-
   return card;
 }
 
@@ -1004,33 +1138,22 @@ $("chatFilter").addEventListener("input", renderChats);
 
 async function toggleCurrentFavorite() {
   if (!activeConversation) return;
-
-  if (favorites.has(activeConversation)) {
-    favorites.delete(activeConversation);
-    toast("تمت الإزالة من المفضلة.");
-  } else {
-    favorites.add(activeConversation);
-    toast("تمت الإضافة إلى المفضلة.");
-  }
-
-  saveLocalSets();
-  renderChats();
+  toggleFavoriteById(activeConversation);
+  toast(favorites.has(activeConversation) ? "تمت الإضافة إلى المفضلة." : "تمت الإزالة من المفضلة.");
 }
 
 async function toggleCurrentArchive() {
   if (!activeConversation) return;
-
-  if (archived.has(activeConversation)) {
-    archived.delete(activeConversation);
-    toast("تم إلغاء الأرشفة.");
-  } else {
-    archived.add(activeConversation);
-    toast("تمت أرشفة المحادثة.");
-  }
-
-  saveLocalSets();
-  renderChats();
+  toggleArchiveById(activeConversation);
+  toast(archived.has(activeConversation) ? "تمت أرشفة المحادثة." : "تم إلغاء الأرشفة.");
 }
+
+$("favoriteChatButton")?.addEventListener("click", toggleCurrentFavorite);
+$("archiveChatButton")?.addEventListener("click", toggleCurrentArchive);
+$("muteChatButton")?.addEventListener("click", () => {
+  if (activeConversation) toggleMuteById(activeConversation);
+});
+$("backgroundChatButton")?.addEventListener("click", changeChatBackground);
 
 /* Last seen privacy */
 
@@ -1484,6 +1607,8 @@ function openGroup(group) {
 
   hide($("mainView"));
   show($("chatView"));
+  refreshChatTools();
+  applyChatBackground();
   startMessageListener();
 }
 
