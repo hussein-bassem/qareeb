@@ -22,6 +22,7 @@ import {
   query,
   where,
   orderBy,
+  limit,
   onSnapshot,
   getDocs,
   addDoc,
@@ -67,6 +68,9 @@ let chatSearchTerm = "";
 let typingTimer = null;
 let unsubscribeTyping = null;
 let typingWriteTimer = null;
+let notificationsEnabled = localStorage.getItem("qareeb_notifications") === "true";
+let notificationRegistration = null;
+const notificationWatchers = new Map();
 
 let favorites = new Set(
   JSON.parse(localStorage.getItem("qareeb_favorites") || "[]")
@@ -464,6 +468,160 @@ async function loadProfile(user) {
   };
 }
 
+/* إشعارات الرسائل الجديدة */
+function refreshNotificationButton() {
+  const button = $("notificationsButton");
+  const status = $("notificationsStatus");
+  const action = $("notificationsButtonAction");
+  if (!button || !status || !action) return;
+
+  const supported = "Notification" in window && "serviceWorker" in navigator;
+  if (!supported) {
+    status.textContent = "غير مدعومة في هذا المتصفح";
+    action.textContent = "غير متاح";
+    return;
+  }
+
+  if (Notification.permission === "denied") {
+    status.textContent = "ممنوعة من إعدادات المتصفح";
+    action.textContent = "إعدادات المتصفح";
+    return;
+  }
+
+  status.textContent = notificationsEnabled ? "تعمل عند وصول رسالة والموقع بالخلفية" : "متوقفة";
+  action.textContent = notificationsEnabled ? "إيقاف" : "تفعيل";
+}
+
+async function initNotificationSystem() {
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) {
+    refreshNotificationButton();
+    return;
+  }
+  try {
+    notificationRegistration = await navigator.serviceWorker.register("./service-worker.js");
+  } catch (error) {
+    console.warn("QAREEB service worker registration failed:", error);
+  }
+  refreshNotificationButton();
+}
+
+$("notificationsButton")?.addEventListener("click", async () => {
+  if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+    toast("متصفحك لا يدعم إشعارات QAREEB.");
+    return;
+  }
+
+  if (notificationsEnabled) {
+    notificationsEnabled = false;
+    localStorage.setItem("qareeb_notifications", "false");
+    refreshNotificationButton();
+    toast("تم إيقاف إشعارات الرسائل.");
+    return;
+  }
+
+  if (!window.isSecureContext) {
+    toast("الإشعارات تحتاج فتح QAREEB عبر اتصال HTTPS.");
+    return;
+  }
+
+  try {
+    // Request permission immediately from the button gesture before any awaited setup.
+    let permission = Notification.permission;
+    if (permission === "default") permission = await Notification.requestPermission();
+    if (permission !== "granted") {
+      toast(permission === "denied" ? "اسمح بالإشعارات من إعدادات الموقع في المتصفح." : "لم يتم تفعيل الإشعارات.");
+      refreshNotificationButton();
+      return;
+    }
+    if (!notificationRegistration) {
+      notificationRegistration = await navigator.serviceWorker.register("./service-worker.js");
+    }
+
+    notificationsEnabled = true;
+    localStorage.setItem("qareeb_notifications", "true");
+    refreshNotificationButton();
+    toast("تم تفعيل إشعارات الرسائل الجديدة.");
+  } catch (error) {
+    console.error("Notification permission:", error);
+    toast("تعذر تفعيل الإشعارات. تحقق من إعدادات المتصفح.");
+  }
+});
+
+async function showIncomingNotification(key, message, fallbackTitle) {
+  if (!notificationsEnabled || !document.hidden || !currentUser) return;
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  if (muted.has(key) || message.senderUid === currentUser.uid) return;
+
+  try {
+    const registration = notificationRegistration || await navigator.serviceWorker.ready;
+    const title = safeText(message.senderName || fallbackTitle || "رسالة جديدة");
+    const body = safeText(message.text || "وصلك إشعار برسالة جديدة.").slice(0, 120);
+    await registration.showNotification(title, {
+      body,
+      tag: `qareeb-${key}`,
+      renotify: true,
+      data: { url: "./" }
+    });
+  } catch (error) {
+    console.warn("Could not show QAREEB notification:", error);
+  }
+}
+
+function syncNotificationWatchers(items, kind) {
+  if (!currentUser) return;
+  const prefix = kind === "group" ? "group:" : "chat:";
+  const wanted = new Set();
+
+  for (const item of items) {
+    if (!item?.id) continue;
+    const key = kind === "group" ? `group:${item.id}` : item.id;
+    const watcherKey = `${prefix}${item.id}`;
+    wanted.add(watcherKey);
+    if (notificationWatchers.has(watcherKey)) continue;
+
+    const messagesRef = collection(
+      db,
+      kind === "group" ? "groups" : "conversations",
+      item.id,
+      "messages"
+    );
+    const latestQuery = query(messagesRef, orderBy("createdAt", "desc"), limit(1));
+    const state = { ready: false, lastId: null, unsubscribe: null };
+
+    state.unsubscribe = onSnapshot(latestQuery, { includeMetadataChanges: true }, snapshot => {
+      // Wait for the server's first snapshot so old cached messages do not notify as new.
+      if (!state.ready && snapshot.metadata.fromCache) return;
+      const latestDoc = snapshot.docs[0];
+      const latest = latestDoc ? { id: latestDoc.id, ...latestDoc.data() } : null;
+      if (!state.ready) {
+        state.ready = true;
+        state.lastId = latest?.id || null;
+        return;
+      }
+      if (!latest || latest.id === state.lastId) return;
+      state.lastId = latest.id;
+      const title = kind === "group" ? safeText(item.name || "مجموعة") : "رسالة جديدة";
+      showIncomingNotification(key, latest, title);
+    }, error => {
+      console.warn("QAREEB notification listener:", error);
+    });
+
+    notificationWatchers.set(watcherKey, state);
+  }
+
+  for (const [watcherKey, state] of notificationWatchers) {
+    if (watcherKey.startsWith(prefix) && !wanted.has(watcherKey)) {
+      state.unsubscribe?.();
+      notificationWatchers.delete(watcherKey);
+    }
+  }
+}
+
+function stopNotificationWatchers() {
+  for (const state of notificationWatchers.values()) state.unsubscribe?.();
+  notificationWatchers.clear();
+}
+
 /* Authentication state */
 
 onAuthStateChanged(auth, async user => {
@@ -480,6 +638,7 @@ onAuthStateChanged(auth, async user => {
     if (unsubscribeChats) unsubscribeChats();
     if (unsubscribeMessages) unsubscribeMessages();
     if (unsubscribeGroups) unsubscribeGroups();
+    stopNotificationWatchers();
 
     return;
   }
@@ -487,6 +646,7 @@ onAuthStateChanged(auth, async user => {
   try {
     await loadProfile(user);
     await updateInterface();
+    await initNotificationSystem();
 
     hide($("authView"));
     hide($("chatView"));
@@ -964,6 +1124,7 @@ function startChatListener() {
         id: item.id,
         ...item.data()
       }));
+      syncNotificationWatchers(allChats, "chat");
 
       allChats.sort((a, b) => {
         const first = a.updatedAt?.toMillis?.() || 0;
@@ -1314,6 +1475,7 @@ $("logoutButton").addEventListener("click", async () => {
     if (unsubscribeChats) unsubscribeChats();
     if (unsubscribeMessages) unsubscribeMessages();
     if (unsubscribeGroups) unsubscribeGroups();
+    stopNotificationWatchers();
 
     await signOut(auth);
 
@@ -1345,6 +1507,7 @@ function startGroupListener() {
         id: item.id,
         ...item.data()
       }));
+      syncNotificationWatchers(allGroups, "group");
 
       allGroups.sort((a, b) => {
         const first = a.updatedAt?.toMillis?.() || 0;
