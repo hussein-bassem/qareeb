@@ -843,6 +843,7 @@ async function openChat(profile) {
 
     activeConversation = id;
     activeContact = profile;
+    $("manageActiveGroupButton")?.classList.add("hidden");
 
     $("chatName").textContent =
       profile.displayName || "مستخدم QAREEB";
@@ -1591,7 +1592,16 @@ function renderGroups() {
       openGroup(group);
     });
 
+    const manage = document.createElement("button");
+    manage.className = "secondary-button";
+    manage.type = "button";
+    manage.textContent = "إدارة";
+    manage.addEventListener("click", event => {
+      event.stopPropagation();
+      openGroupManagement(group);
+    });
     actions.append(copyCode, open);
+    if (isGroupAdmin(group)) actions.append(manage);
     card.append(avatar, details, actions);
     card.addEventListener("click", () => openGroup(group));
     container.append(card);
@@ -1755,6 +1765,186 @@ function showGroupForm(mode) {
   });
 }
 
+
+/* إدارة المجموعات */
+function isGroupOwner(group) {
+  return !!group && group.creatorUid === currentUser?.uid;
+}
+function isGroupAdmin(group) {
+  return !!group && Array.isArray(group.adminUids) && group.adminUids.includes(currentUser?.uid);
+}
+function groupActionButton(label, handler, primary=false) {
+  const b=document.createElement("button");
+  b.type="button"; b.textContent=label;
+  b.className=primary ? "primary-button" : "secondary-button";
+  b.addEventListener("click", handler);
+  return b;
+}
+async function loadGroupMemberProfiles(group) {
+  const members = Array.isArray(group.memberUids) ? group.memberUids : [];
+  const rows=[];
+  for (const uid of members) {
+    try {
+      const q=query(collection(db,"usernames"),where("uid","==",uid),limit(1));
+      const snap=await getDocs(q);
+      const data=snap.empty ? {} : snap.docs[0].data();
+      rows.push({uid, username:data.username || "", displayName:data.displayName || "عضو"});
+    } catch(e) { rows.push({uid, username:"", displayName:"عضو"}); }
+  }
+  return rows;
+}
+function openGroupManagement(group) {
+  if (!group || !currentUser) return;
+  if (!isGroupAdmin(group)) return toast("إدارة المجموعة للمشرفين وصاحب المجموعة فقط.");
+  const content=$("modalContent"); content.replaceChildren();
+  const title=document.createElement("h2"); title.textContent="إدارة المجموعة";
+  const subtitle=document.createElement("p");
+  subtitle.textContent=`${safeText(group.name)} · ${group.memberUids?.length || 0} أعضاء`;
+  content.append(title,subtitle);
+  const controls=document.createElement("div");
+  controls.style.cssText="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0";
+  controls.append(
+    groupActionButton("إضافة عضو باليوزر",()=>addGroupMember(group),true),
+    groupActionButton("تعديل الاسم",()=>renameGroup(group)),
+    groupActionButton("تحديث القائمة",()=>openGroupManagement(group))
+  );
+  content.append(controls);
+  const listTitle=document.createElement("h3"); listTitle.textContent="الأعضاء والمشرفون";
+  content.append(listTitle);
+  const list=document.createElement("div"); list.style.cssText="display:grid;gap:9px";
+  content.append(list);
+  show($("modalOverlay"));
+  loadGroupMemberProfiles(group).then(members=>{
+    list.replaceChildren();
+    members.forEach(member=>{
+      const row=document.createElement("div");
+      row.className="setting-item";
+      row.style.cssText="display:flex;gap:8px;align-items:center;flex-wrap:wrap";
+      const info=document.createElement("div"); info.style.flex="1";
+      const name=document.createElement("strong"); name.textContent=member.displayName;
+      const user=document.createElement("small"); user.textContent=member.username ? "@"+member.username : member.uid.slice(0,8);
+      const role=document.createElement("small");
+      const owner=member.uid===group.creatorUid;
+      const admin=(group.adminUids||[]).includes(member.uid);
+      role.textContent=owner ? "صاحب المجموعة" : admin ? "مشرف" : "عضو";
+      role.style.cssText="display:block;color:#c9a9ff";
+      info.append(name,user,role); row.append(info);
+      if (!owner && isGroupOwner(group)) {
+        row.append(groupActionButton(admin?"إزالة الإشراف":"تعيين مشرف",()=>toggleGroupAdmin(group,member.uid,!admin)));
+      }
+      if (!owner && isGroupAdmin(group)) {
+        row.append(groupActionButton("طرد",()=>removeGroupMember(group,member.uid)));
+      }
+      list.append(row);
+    });
+  });
+  if (isGroupOwner(group)) {
+    const danger=document.createElement("div");
+    danger.style.cssText="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px";
+    danger.append(
+      groupActionButton("نقل الملكية",()=>transferGroupOwnership(group)),
+      groupActionButton("حذف المجموعة",()=>deleteGroupCompletely(group))
+    );
+    content.append(danger);
+  }
+  if (!isGroupOwner(group)) {
+    content.append(groupActionButton("مغادرة المجموعة",()=>leaveGroup(group)));
+  }
+}
+async function addGroupMember(group) {
+  const raw=prompt("اكتب اسم المستخدم للشخص الذي تريد إضافته:");
+  if (!raw) return;
+  const username=normalizeUsername(raw);
+  if (!validUsername(username)) return toast("اسم المستخدم غير صحيح.");
+  try {
+    const userSnap=await getDoc(doc(db,"usernames",username));
+    if (!userSnap.exists()) return toast("لم نعثر على هذا المستخدم.");
+    const uid=userSnap.data().uid;
+    if (group.memberUids.includes(uid)) return toast("هذا المستخدم عضو بالفعل.");
+    await updateDoc(doc(db,"groups",group.id),{memberUids:arrayUnion(uid),updatedAt:serverTimestamp()});
+    toast("تمت إضافة العضو.");
+  } catch(e) { console.error(e); toast("تعذرت إضافة العضو. تحقق من صلاحيات Firestore."); }
+}
+async function removeGroupMember(group, uid) {
+  if (uid===group.creatorUid) return toast("لا يمكن طرد صاحب المجموعة.");
+  if (!confirm("تريد إزالة هذا العضو من المجموعة؟")) return;
+  try {
+    const members=group.memberUids.filter(x=>x!==uid);
+    const admins=(group.adminUids||[]).filter(x=>x!==uid);
+    await updateDoc(doc(db,"groups",group.id),{memberUids:members,adminUids:admins,updatedAt:serverTimestamp()});
+    toast("تمت إزالة العضو.");
+    openGroupManagement({...group,memberUids:members,adminUids:admins});
+  } catch(e) { console.error(e); toast("تعذرت إزالة العضو. تحقق من القواعد."); }
+}
+async function toggleGroupAdmin(group, uid, promote) {
+  if (!isGroupOwner(group) || uid===group.creatorUid) return;
+  const admins=new Set(group.adminUids||[]);
+  promote ? admins.add(uid) : admins.delete(uid);
+  try {
+    await updateDoc(doc(db,"groups",group.id),{adminUids:[...admins]});
+    toast(promote?"تم تعيينه مشرفاً.":"تم إلغاء صلاحيات المشرف.");
+    openGroupManagement({...group,adminUids:[...admins]});
+  } catch(e) { console.error(e); toast("تعذر تحديث صلاحيات المشرف."); }
+}
+async function renameGroup(group) {
+  const name=prompt("اكتب الاسم الجديد للمجموعة:",group.name||"");
+  if (!name?.trim()) return;
+  const clean=name.trim();
+  if (clean.length>50) return toast("اسم المجموعة طويل جداً.");
+  try {
+    await updateDoc(doc(db,"groups",group.id),{name:clean,updatedAt:serverTimestamp()});
+    toast("تم تحديث اسم المجموعة.");
+    const fresh={...group,name:clean};
+    if (activeGroup?.id===group.id) { activeGroup=fresh; $("chatName").textContent=clean; }
+    openGroupManagement(fresh);
+  } catch(e) { console.error(e); toast("تعذر تعديل اسم المجموعة."); }
+}
+async function leaveGroup(group) {
+  if (isGroupOwner(group)) return toast("انقل الملكية إلى مشرف آخر قبل مغادرة المجموعة.");
+  if (!confirm("تريد مغادرة هذه المجموعة؟")) return;
+  try {
+    const members=group.memberUids.filter(x=>x!==currentUser.uid);
+    const admins=(group.adminUids||[]).filter(x=>x!==currentUser.uid);
+    await updateDoc(doc(db,"groups",group.id),{memberUids:members,adminUids:admins,updatedAt:serverTimestamp()});
+    hide($("modalOverlay"));
+    if (activeGroup?.id===group.id) $("backButton").click();
+    toast("غادرت المجموعة.");
+  } catch(e) { console.error(e); toast("تعذرت مغادرة المجموعة."); }
+}
+async function transferGroupOwnership(group) {
+  const candidates=(group.memberUids||[]).filter(uid=>uid!==currentUser.uid);
+  if (!candidates.length) return toast("لا يوجد عضو آخر لنقل الملكية إليه.");
+  const raw=prompt("اكتب يوزر العضو الذي تريد نقل الملكية إليه:");
+  if (!raw) return;
+  try {
+    const snap=await getDoc(doc(db,"usernames",normalizeUsername(raw)));
+    if (!snap.exists() || !candidates.includes(snap.data().uid)) return toast("يجب اختيار عضو حالي بالمجموعة.");
+    const newOwner=snap.data().uid;
+    const admins=new Set(group.adminUids||[]); admins.add(newOwner);
+    await updateDoc(doc(db,"groups",group.id),{creatorUid:newOwner,adminUids:[...admins],updatedAt:serverTimestamp()});
+    toast("تم نقل ملكية المجموعة.");
+    hide($("modalOverlay"));
+  } catch(e) { console.error(e); toast("تعذر نقل الملكية."); }
+}
+async function deleteGroupCompletely(group) {
+  if (!isGroupOwner(group)) return toast("حذف المجموعة لصاحبها فقط.");
+  if (!confirm("حذف المجموعة نهائياً؟ سيتم حذف رسائلها أيضاً.")) return;
+  try {
+    const messages=await getDocs(collection(db,"groups",group.id,"messages"));
+    for (let i=0;i<messages.docs.length;i+=400) {
+      const batch=writeBatch(db);
+      messages.docs.slice(i,i+400).forEach(d=>batch.delete(d.ref));
+      await batch.commit();
+    }
+    const invite=group.inviteCode || group.id;
+    await deleteDoc(doc(db,"inviteCodes",invite)).catch(()=>{});
+    await deleteDoc(doc(db,"groups",group.id));
+    hide($("modalOverlay"));
+    if (activeGroup?.id===group.id) $("backButton").click();
+    toast("تم حذف المجموعة ورسائلها.");
+  } catch(e) { console.error(e); toast("تعذر حذف المجموعة. تحقق من صلاحيات Firestore."); }
+}
+
 function openGroup(group) {
   if (!currentUser || !group?.id) return;
 
@@ -1767,6 +1957,17 @@ function openGroup(group) {
     `${Array.isArray(group.memberUids) ? group.memberUids.length : 0} أعضاء`;
   $("chatAvatar").textContent =
     safeText(group.name || "م").trim().charAt(0) || "م";
+  const tools = $("chatTools");
+  if (tools && !$("manageActiveGroupButton")) {
+    const manage = document.createElement("button");
+    manage.id = "manageActiveGroupButton";
+    manage.type = "button";
+    manage.className = "secondary-button";
+    manage.textContent = "إدارة المجموعة";
+    manage.addEventListener("click", () => openGroupManagement(activeGroup));
+    tools.append(manage);
+  }
+  if ($("manageActiveGroupButton")) $("manageActiveGroupButton").classList.toggle("hidden", !isGroupAdmin(group));
 
   hide($("mainView"));
   show($("chatView"));
